@@ -38,7 +38,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		AA0000000000000000000001 /* NodeSpeed.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NodeSpeed.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000001 /* 趣多多.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "趣多多.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000102 /* Libbox.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Libbox.xcframework; path = Frameworks/Libbox.xcframework; sourceTree = "<group>"; };
 		AA0000000000000000000104 /* PacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PacketTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000106 /* libresolv.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
@@ -134,8 +134,8 @@
 				AA0000000000000000000111 /* Shared */,
 			);
 			name = NodeSpeed;
-			productName = NodeSpeed;
-			productReference = AA0000000000000000000001 /* NodeSpeed.app */;
+			productName = "趣多多";
+			productReference = AA0000000000000000000001 /* 趣多多.app */;
 			productType = "com.apple.product-type.application";
 		};
 		AA0000000000000000000110 /* PacketTunnel */ = {
@@ -283,7 +283,8 @@
 					"-ObjC",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.ruiange.quduoduo";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = NodeSpeed;
+				PRODUCT_NAME = "趣多多";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -312,7 +313,8 @@
 					"-ObjC",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.ruiange.quduoduo";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = NodeSpeed;
+				PRODUCT_NAME = "趣多多";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
