@@ -1,0 +1,6 @@
+Upstream: https://github.com/SagerNet/sing-box/tree/v1.14.4
+Module: github.com/sagernet/sing-box@v1.14.4
+Target: macos/arm64
+Tags: with_gvisor,with_quic,with_utls,with_grpc,with_clash_api,with_dhcp,grpcnotrace,badlinkname,tfogo_checklinkname0
+Go: go version go1.27.4 darwin/arm64
+gomobile: github.com/sagernet/gomobile@v0.1.12
