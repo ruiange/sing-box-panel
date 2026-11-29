@@ -167,24 +167,16 @@ struct AppShell: View {
     private var sidebar: some View {
         GlassPanel(cornerRadius: 26) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Image("BrandIcon")
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 34, height: 34)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(.white.opacity(0.9), lineWidth: 1)
-                        )
-                        .shadow(color: GlassPalette.ink.opacity(0.12), radius: 5, y: 2)
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 29, weight: .semibold))
+                        .foregroundStyle(GlassPalette.green)
                         .accessibilityHidden(true)
                     Text("趣多多")
                         .font(.system(size: 22, weight: .bold))
                 }
-                .padding(.leading, 11)
-                .padding(.top, 64)
+                .padding(.leading, 13)
+                .padding(.top, 66)
                 .padding(.bottom, 22)
 
                 sidebarButton(.vpn)

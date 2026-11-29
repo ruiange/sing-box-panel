@@ -1,8 +1,17 @@
 import AppKit
 import SwiftUI
 
+private final class NodeSpeedAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let icon = NSImage(named: NSImage.Name("AppIcon")) {
+            NSApplication.shared.applicationIconImage = icon
+        }
+    }
+}
+
 @main
 struct NodeSpeedApp: App {
+    @NSApplicationDelegateAdaptor(NodeSpeedAppDelegate.self) private var appDelegate
     @StateObject private var subscriptionStore = SubscriptionStore()
     @StateObject private var vpnController = VPNConnectionController()
     @StateObject private var settingsStore = AppSettingsStore()
