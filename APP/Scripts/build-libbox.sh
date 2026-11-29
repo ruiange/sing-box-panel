@@ -11,7 +11,7 @@ target="${LIBBOX_TARGET:-macos/arm64}"
 core_module="github.com/sagernet/sing-box"
 core_version="v1.14.4"
 gomobile_version="v0.1.12"
-libbox_tags="with_gvisor,with_quic,with_utls,with_grpc,with_clash_api,with_dhcp,grpcnotrace,badlinkname,tfogo_checklinkname0"
+libbox_tags="with_gvisor,with_quic,with_utls,with_grpc,with_naive_outbound,with_clash_api,with_dhcp,grpcnotrace,badlinkname,tfogo_checklinkname0"
 ldflags="-X ${core_module}/constant.Version=${core_version#v} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid="
 
 find_go() {

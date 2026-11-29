@@ -381,7 +381,9 @@ struct SubscriptionsView: View {
                     )
                     summaryCell(
                         title: "识别节点",
-                        value: "\(active.parsed.nodes.count) 个（可选 \(active.parsed.supportedNodes.count) / 暂未支持 \(active.parsed.unsupportedNodes.count)）",
+                        value: active.parsed.unsupportedNodes.isEmpty
+                            ? "\(active.parsed.nodes.count) 个（全部可用）"
+                            : "\(active.parsed.nodes.count) 个（可选 \(active.parsed.supportedNodes.count) / 暂未支持 \(active.parsed.unsupportedNodes.count)）",
                         tint: active.parsed.supportedNodes.isEmpty ? warningTextColor : successTextColor
                     )
                     summaryCell(
@@ -479,7 +481,7 @@ struct SubscriptionsView: View {
                     Label("已取得的协议与节点", systemImage: "list.bullet.rectangle")
                         .font(.system(size: 19, weight: .semibold))
                     Spacer(minLength: 8)
-                    Text("支持 Darwin sing-box 原生 11 种协议（除 Naive HTTP/2、HTTP/3 外全可选）")
+                    Text("支持全部 13 种面板协议（含 Naive HTTP/2、HTTP/3）")
                         .font(.system(size: 12.5))
                         .foregroundStyle(GlassPalette.secondary)
                 }
@@ -495,7 +497,7 @@ struct SubscriptionsView: View {
                                 .fill(Color.orange)
                                 .frame(width: 9, height: 9)
                                 .accessibilityHidden(true)
-                            Text("这份订阅已解析，但没有 Darwin sing-box 原生支持的协议节点（Naive HTTP/2、HTTP/3 暂未支持）。")
+                            Text("这份订阅已解析，但没有当前内置 sing-box 核心支持的协议节点。")
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(warningTextColor)
                         }
@@ -753,7 +755,7 @@ struct NodePickerPopoverView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         if active.parsed.supportedNodes.isEmpty {
-                            Text("当前订阅中没有 Darwin sing-box 原生支持的协议节点（除 Naive HTTP/2、HTTP/3 外均支持）。")
+                            Text("当前订阅中没有当前内置 sing-box 核心支持的协议节点。")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(warningTextColor)
                                 .padding(10)
@@ -779,10 +781,10 @@ struct NodePickerPopoverView: View {
                 .frame(maxHeight: 330)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("尚未导入设备订阅，当前测速页顶部展示的是设计示例节点。")
+                    Text("尚未导入设备订阅，导入后即可在「节点测速」中真实测试节点带宽与网站响应。")
                         .font(.system(size: 13))
                         .foregroundStyle(GlassPalette.secondary)
-                    Text("导入面板设备的 sing-box 订阅后，可在此切换全部 11 种 Darwin sing-box 支持的协议节点。")
+                    Text("导入面板设备的 sing-box 订阅后，可在此切换全部 13 种面板协议节点。")
                         .font(.system(size: 12.5))
                         .foregroundStyle(GlassPalette.secondary)
                 }

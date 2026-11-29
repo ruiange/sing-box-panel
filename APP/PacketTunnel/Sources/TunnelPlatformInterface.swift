@@ -68,6 +68,10 @@ final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
 
     private var pathMonitor: NWPathMonitor?
     private var lastNetworkSettings: NEPacketTunnelNetworkSettings?
+    private var serviceReady = false
+    private var settingsGeneration: UInt64 = 0
+    private var settingsChangesInFlight = 0
+    private var settingsConfirmed = false
     private var myInterfaces: Set<String> = []
 
     init(tunnel: NEPacketTunnelProvider) {
@@ -79,6 +83,9 @@ final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
         let monitor = pathMonitor
         pathMonitor = nil
         lastNetworkSettings = nil
+        serviceReady = false
+        settingsGeneration &+= 1
+        settingsConfirmed = false
         myInterfaces.removeAll()
         lock.unlock()
         monitor?.cancel()
@@ -114,15 +121,79 @@ final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
         lock.unlock()
     }
 
+    func setServiceReady(_ ready: Bool) {
+        lock.lock()
+        serviceReady = ready
+        lock.unlock()
+    }
+
+    /// Report only host routes installed in the current NE session. A domain or a
+    /// routing rule inside sing-box alone cannot bypass the macOS tunnel.
+    func appliedExcludedHosts() -> [String]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard serviceReady, settingsConfirmed, settingsChangesInFlight == 0,
+              let settings = lastNetworkSettings else { return nil }
+        let ipv4 = (settings.ipv4Settings?.excludedRoutes ?? [])
+            .filter { $0.destinationSubnetMask == "255.255.255.255" }.map(\.destinationAddress)
+        let ipv6 = (settings.ipv6Settings?.excludedRoutes ?? [])
+            .filter { $0.destinationNetworkPrefixLength.intValue == 128 }.map(\.destinationAddress)
+        return ipv4 + ipv6
+    }
+
+    private func beginSettingsChange() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        settingsGeneration &+= 1
+        settingsChangesInFlight += 1
+        settingsConfirmed = false
+        return settingsGeneration
+    }
+
+    private func finishSettingsChange(
+        _ settings: NEPacketTunnelNetworkSettings,
+        generation: UInt64,
+        error: Error?
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        settingsChangesInFlight = max(0, settingsChangesInFlight - 1)
+        // Confirm only when this update is still the latest generation and no other
+        // overlapping setTunnelNetworkSettings call remains in flight.
+        if error == nil && generation == settingsGeneration && settingsChangesInFlight == 0 {
+            lastNetworkSettings = settings
+            settingsConfirmed = true
+        } else if generation == settingsGeneration {
+            settingsConfirmed = false
+        }
+    }
+
     func clearDNSCache() {
         lock.lock()
-        let settings = lastNetworkSettings
+        let canClear = serviceReady && settingsChangesInFlight == 0
+        let settings = canClear ? lastNetworkSettings : nil
         lock.unlock()
         guard let tunnel, let settings else { return }
 
         let semaphore = DispatchSemaphore(value: 0)
-        tunnel.setTunnelNetworkSettings(nil) { _ in
-            tunnel.setTunnelNetworkSettings(settings) { _ in
+        let generation = beginSettingsChange()
+        tunnel.setTunnelNetworkSettings(nil) { [weak self, weak tunnel] clearError in
+            guard let self else {
+                semaphore.signal()
+                return
+            }
+            if let clearError {
+                self.finishSettingsChange(settings, generation: generation, error: clearError)
+                semaphore.signal()
+                return
+            }
+            guard let tunnel else {
+                self.finishSettingsChange(settings, generation: generation, error: TunnelError.message("VPN 扩展实例已释放"))
+                semaphore.signal()
+                return
+            }
+            tunnel.setTunnelNetworkSettings(settings) { [weak self] error in
+                self?.finishSettingsChange(settings, generation: generation, error: error)
                 semaphore.signal()
             }
         }
@@ -219,19 +290,16 @@ final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
 
         let semaphore = DispatchSemaphore(value: 0)
         var applyError: Error?
+        let generation = beginSettingsChange()
         tunnel.setTunnelNetworkSettings(settings) { error in
             applyError = error
             semaphore.signal()
         }
         semaphore.wait()
-
+        finishSettingsChange(settings, generation: generation, error: applyError)
         if let applyError {
             throw applyError
         }
-
-        lock.lock()
-        lastNetworkSettings = settings
-        lock.unlock()
 
         var tunFd: Int32 = -1
         if let fd = tunnel.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, fd >= 0 {

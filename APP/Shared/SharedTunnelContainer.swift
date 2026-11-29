@@ -16,6 +16,7 @@ enum SharedTunnelContainerError: LocalizedError {
 
 enum SharedTunnelContainer {
     static let defaultAppGroupID = "D4NJURH3YD.com.ruiange.quduoduo"
+    static let excludedHostsMessage = "applied-excluded-hosts"
 
     static var appGroupID: String {
         if let value = Bundle.main.object(forInfoDictionaryKey: "QuduoduoAppGroupID") as? String,

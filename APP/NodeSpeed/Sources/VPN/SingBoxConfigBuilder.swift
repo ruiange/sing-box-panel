@@ -44,7 +44,7 @@ enum SingBoxConfigBuilder {
         var bypassedDomains: [String] = []
 
         let allBypassCandidates: [String?] =
-            [node.server, panelBypassHost]
+            [node.effectiveDirectServerHost, node.server, panelBypassHost]
             + additionalBypassHosts.map { Optional($0) }
             + options.customBypassHosts.map { Optional($0) }
         for candidate in allBypassCandidates {

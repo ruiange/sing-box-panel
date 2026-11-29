@@ -5,6 +5,7 @@ import OSLog
 
 final class PacketTunnelProvider: NEPacketTunnelProvider, LibboxCommandServerHandlerProtocol {
     private let logger = Logger(subsystem: "com.ruiange.quduoduo.PacketTunnel", category: "Provider")
+    private let lifecycleLock = NSLock()
     private var commandServer: LibboxCommandServer?
     private var platformInterface: TunnelPlatformInterface?
 
@@ -22,8 +23,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibboxCommandServerHan
             setupOptions.tempPath = tempPath
             setupOptions.logMaxLines = 300
             setupOptions.crashReportSource = "PacketTunnel"
-            setupOptions.appVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
-            setupOptions.appMarketingVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+            setupOptions.appVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
+            setupOptions.appMarketingVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.12"
 
             var setupError: NSError?
             guard LibboxSetup(setupOptions, &setupError) else {
@@ -51,6 +52,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibboxCommandServerHan
 
             let overrideOptions = LibboxOverrideOptions()
             try server.startOrReloadService(configContent, options: overrideOptions)
+            platform.setServiceReady(true)
             logger.info("PacketTunnel started with Libbox \(LibboxVersion(), privacy: .public)")
         } catch {
             let sanitized = Self.sanitizeTunnelError(error)
@@ -69,6 +71,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibboxCommandServerHan
     override func handleAppMessage(_ messageData: Data) async -> Data? {
         guard let command = String(data: messageData, encoding: .utf8) else {
             return nil
+        }
+
+        if command == SharedTunnelContainer.excludedHostsMessage {
+            guard let hosts = platformInterface?.appliedExcludedHosts() else { return nil }
+            return try? JSONEncoder().encode(hosts)
         }
 
         if command == "reload" {
@@ -131,22 +138,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibboxCommandServerHan
     // MARK: - Helpers
 
     private func reloadActiveConfig() throws {
-        guard let server = commandServer else {
-            throw TunnelError.message("核心服务尚未启动")
+        try lifecycleLock.withLock {
+            platformInterface?.setServiceReady(false)
+            guard let server = commandServer else {
+                throw TunnelError.message("核心服务尚未启动")
+            }
+            let configContent = try SharedTunnelContainer.readActiveConfigString()
+            let overrideOptions = LibboxOverrideOptions()
+            try server.startOrReloadService(configContent, options: overrideOptions)
+            platformInterface?.setServiceReady(true)
+            SharedTunnelContainer.writeLastTunnelError(nil)
+            logger.info("PacketTunnel reloaded sing-box config")
         }
-        let configContent = try SharedTunnelContainer.readActiveConfigString()
-        let overrideOptions = LibboxOverrideOptions()
-        try server.startOrReloadService(configContent, options: overrideOptions)
-        SharedTunnelContainer.writeLastTunnelError(nil)
-        logger.info("PacketTunnel reloaded sing-box config")
     }
 
     private func teardown() {
-        try? commandServer?.closeService()
-        commandServer?.close()
-        commandServer = nil
-        platformInterface?.reset()
-        platformInterface = nil
+        lifecycleLock.withLock {
+            platformInterface?.setServiceReady(false)
+            try? commandServer?.closeService()
+            commandServer?.close()
+            commandServer = nil
+            platformInterface?.reset()
+            platformInterface = nil
+        }
     }
 
     private static func sanitizeTunnelError(_ error: Error) -> String {

@@ -12,7 +12,7 @@ final class ProxyHTTPMeasureClient: @unchecked Sendable {
 
     // MARK: - Lightweight HTTPS TTFB Probe
 
-    func probeTTFB(url: URL, timeout: Double = 8.0) async -> Double? {
+    func probeTTFB(url: URL, timeout: Double = 8.0, expectedPayloadBytes: Int? = nil) async -> Double? {
         let delegate = ProbeSessionDelegate()
         let session = makeSession(timeout: timeout, delegate: delegate)
         defer { session.invalidateAndCancel() }
@@ -26,10 +26,15 @@ final class ProxyHTTPMeasureClient: @unchecked Sendable {
 
         let startNs = DispatchTime.now().uptimeNanoseconds
         do {
-            let (_, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...499).contains(http.statusCode) else {
                 return nil
+            }
+            if let expectedPayloadBytes {
+                guard (200...299).contains(http.statusCode),
+                      http.url == url,
+                      data.count == expectedPayloadBytes else { return nil }
             }
             if let metricMs = delegate.firstHopTTFBMs, metricMs > 0 {
                 return metricMs
@@ -68,7 +73,8 @@ final class ProxyHTTPMeasureClient: @unchecked Sendable {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
-                  data.count >= bytes else {
+                  http.url == url,
+                  data.count == bytes else {
                 return nil
             }
             let elapsedSec = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000_000.0

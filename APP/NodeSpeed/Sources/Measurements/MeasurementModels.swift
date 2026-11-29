@@ -753,9 +753,16 @@ struct NodeBenchmarkScore: Identifiable, Codable, Equatable, Sendable {
         Int(score.rounded())
     }
 
+    var hasValidScore: Bool {
+        reachable && score > 0
+    }
+
     var summaryLine: String {
         guard reachable, let latencyMs else {
             return "节点超时或不可达"
+        }
+        guard score > 0 else {
+            return "未计分（下载失败）· \(latencyMs) ms"
         }
         var parts = ["综合 \(roundedScore) 分", "\(latencyMs) ms"]
         if let downloadMbps {
@@ -820,20 +827,25 @@ enum NodeScorer {
     static func computeScore(
         latencyMs: Double?,
         downloadMbps: Double?,
+        successfulProbeCount: Int,
         profile: AutoBenchmarkProfile
     ) -> Double {
-        guard let latencyMs, latencyMs > 0 else { return 0 }
-        let lat = latencyScore(ms: latencyMs)
+        guard let latencyMs, latencyMs.isFinite, latencyMs > 0, successfulProbeCount > 0 else { return 0 }
+        let successRate = Double(min(successfulProbeCount, profile.probeCount)) / Double(profile.probeCount)
+        let latencyPoints = latencyScore(ms: latencyMs)
+        let latencyWeight: Double
         switch profile {
         case .latencyOnly:
-            return lat
+            return latencyPoints * successRate
         case .balanced:
-            guard let downloadMbps, downloadMbps > 0 else { return lat * 0.55 }
-            return 0.50 * lat + 0.50 * speedScore(mbps: downloadMbps)
+            latencyWeight = 0.50
         case .thorough:
-            guard let downloadMbps, downloadMbps > 0 else { return lat * 0.45 }
-            return 0.35 * lat + 0.65 * speedScore(mbps: downloadMbps)
+            latencyWeight = 0.35
         }
+        // The bandwidth profiles require a completed download to rank the node.
+        guard let downloadMbps, downloadMbps.isFinite, downloadMbps > 0 else { return 0 }
+        let points = latencyWeight * latencyPoints + (1 - latencyWeight) * speedScore(mbps: downloadMbps)
+        return points * successRate
     }
 
     static func shouldAutoSwitch(

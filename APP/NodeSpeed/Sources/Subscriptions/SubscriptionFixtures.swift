@@ -391,47 +391,34 @@ enum SubscriptionFixtures {
     }
     """#
 
-    /// Subscription containing only protocols unsupported by standard Darwin sing-box (Naive HTTP/2 & HTTP/3).
+    /// Subscription containing only unsupported protocols (e.g. WireGuard & custom SSH) for parser/UI fallback tests.
     static let unsupportedOnlyJSON = #"""
     {
       "outbounds": [
         {
-          "type": "naive",
-          "tag": "示例设备 · Naive HTTP2",
+          "type": "wireguard",
+          "tag": "示例设备 · WireGuard",
           "server": "203.0.113.10",
-          "server_port": 8454,
-          "username": "example-user",
-          "password": "example-naive-password-placeholder",
-          "quic": false,
-          "udp_over_tcp": true,
-          "tls": {
-            "enabled": true,
-            "server_name": "panel-node.invalid",
-            "certificate": ["-----BEGIN CERTIFICATE-----\nEXAMPLE\n-----END CERTIFICATE-----"]
-          }
+          "server_port": 51820,
+          "local_address": ["10.0.0.2/32"],
+          "private_key": "example-private-key-placeholder",
+          "peer_public_key": "example-public-key-placeholder"
         },
         {
-          "type": "naive",
-          "tag": "示例设备 · Naive HTTP3",
+          "type": "ssh",
+          "tag": "示例设备 · SSH",
           "server": "203.0.113.10",
-          "server_port": 8455,
-          "username": "example-user",
-          "password": "example-naive-password-placeholder",
-          "quic": true,
-          "quic_congestion_control": "bbr",
-          "tls": {
-            "enabled": true,
-            "server_name": "panel-node.invalid",
-            "certificate": ["-----BEGIN CERTIFICATE-----\nEXAMPLE\n-----END CERTIFICATE-----"]
-          }
+          "server_port": 22,
+          "user": "example-user",
+          "password": "example-password-placeholder"
         },
         {
           "type": "selector",
           "tag": "proxy",
-          "default": "示例设备 · Naive HTTP2",
+          "default": "示例设备 · WireGuard",
           "outbounds": [
-            "示例设备 · Naive HTTP2",
-            "示例设备 · Naive HTTP3"
+            "示例设备 · WireGuard",
+            "示例设备 · SSH"
           ]
         }
       ],

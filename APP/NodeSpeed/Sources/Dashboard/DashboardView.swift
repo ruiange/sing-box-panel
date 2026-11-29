@@ -6,7 +6,6 @@ struct DashboardView: View {
     @ObservedObject var vpnController: VPNConnectionController
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var speedTestController: SpeedTestController
-    var sample = DashboardSamples.design
     var onOpenSubscriptions: () -> Void = {}
 
     @State private var showingNodePicker = false
@@ -21,9 +20,10 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 16) {
             header
 
-            if subscriptionStore.hasSubscription,
-               let outcome = subscriptionStore.lastRefreshOutcome,
-               outcome.status == .failed {
+            if !subscriptionStore.hasSubscription {
+                unsubscribedStrip
+            } else if let outcome = subscriptionStore.lastRefreshOutcome,
+                      outcome.status == .failed {
                 refreshFailureStrip(outcome)
             }
 
@@ -57,22 +57,38 @@ struct DashboardView: View {
                 )
             }
 
+            if isSingleTestRunning {
+                stageProgressStrip
+            } else if let backgroundNotice = otherTaskRunningNotice {
+                noticeStrip(
+                    text: backgroundNotice,
+                    symbol: "clock.arrow.2.circlepath",
+                    foreground: Color(red: 0.10, green: 0.34, blue: 0.62),
+                    background: Color.blue.opacity(0.08),
+                    border: Color.blue.opacity(0.22)
+                )
+            } else if !isLive, let referenceText = quickBenchmarkReferenceText {
+                noticeStrip(
+                    text: referenceText,
+                    symbol: "sparkles",
+                    foreground: successTextColor,
+                    background: GlassPalette.green.opacity(0.09),
+                    border: GlassPalette.green.opacity(0.24)
+                )
+            }
+
             GeometryReader { bounds in
                 HStack(spacing: 16) {
                     downloadCard
                         .frame(width: max(280, (bounds.size.width - 16) * 0.37))
-                    if speedTestController.hasLiveSessionData {
-                        ThroughputChart(
-                            samples: speedTestController.liveThroughputSamples,
-                            isPreview: false,
-                            isRunning: speedTestController.isRunning && !speedTestController.isComparisonRunning,
-                            mode: speedTestController.activeMode
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ThroughputChart()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                    ThroughputChart(
+                        samples: isLive ? speedTestController.liveThroughputSamples : [],
+                        isRunning: isSingleTestRunning,
+                        mode: isLive ? speedTestController.activeMode : .full,
+                        phaseHint: isSingleTestRunning ? speedTestController.phase.statusText : nil,
+                        hasSelectedNode: subscriptionStore.selectedNode != nil
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(height: 238)
@@ -102,19 +118,90 @@ struct DashboardView: View {
                 )
             }
 
-            if speedTestController.hasLiveSessionData {
-                SiteResultsView(
-                    results: speedTestController.liveSiteResults,
-                    trailingHeader: AnyView(siteConfigButton)
-                )
-            } else {
-                SiteResultsView(
-                    sites: sample.sites,
-                    trailingHeader: AnyView(siteConfigButton)
-                )
-            }
+            SiteResultsView(
+                results: displayedSiteResults,
+                trailingHeader: AnyView(siteConfigButton),
+                isTestBusy: speedTestController.isRunning || subscriptionStore.selectedNode == nil,
+                onTestSingleSite: { target in
+                    speedTestController.retestSingleSite(
+                        target,
+                        node: subscriptionStore.selectedNode,
+                        allEnabledSites: settingsStore.enabledSiteTargets,
+                        vpnController: vpnController,
+                        panelHost: subscriptionStore.activeSubscription?.source.host
+                    )
+                }
+            )
         }
         .foregroundStyle(GlassPalette.ink)
+        .onAppear {
+            speedTestController.restoreLatestReportIfIdle(for: subscriptionStore.selectedNode)
+        }
+    }
+
+    private var isLive: Bool {
+        speedTestController.hasLiveSessionData
+    }
+
+    private var isSingleTestRunning: Bool {
+        speedTestController.phase.isRunning
+            && !speedTestController.isComparisonRunning
+            && !speedTestController.isProbingAllNodes
+            && !speedTestController.isAutoBenchmarkRunning
+    }
+
+    private var otherTaskRunningNotice: String? {
+        if speedTestController.isAutoBenchmarkRunning {
+            return speedTestController.autoBenchmarkProgressText ?? "后台正在执行智能优选测速，完成后即可开始单节点完整测速。"
+        }
+        if speedTestController.isComparisonRunning {
+            return speedTestController.comparisonProgressText ?? "「协议对比」正在串行测试多个协议，请等待完成后再执行单节点测速。"
+        }
+        if speedTestController.isProbingAllNodes {
+            return speedTestController.latencyProbeProgressText ?? "正在批量探测全部协议延迟，请稍候。"
+        }
+        return nil
+    }
+
+    private var quickBenchmarkReferenceText: String? {
+        guard let node = subscriptionStore.selectedNode else { return nil }
+        if let score = speedTestController.nodeScores[node.id], score.reachable {
+            return "定时优选快测参考：\(score.summaryLine)（点击「开始测速」测完整双向带宽与网站响应）"
+        }
+        if case .measured(let ms) = speedTestController.nodeLatencies[node.id] {
+            return "最近延迟探测参考：\(ms) ms（点击「开始测速」测完整双向带宽与网站响应）"
+        }
+        return nil
+    }
+
+    private var displayedSiteResults: [SiteMeasurementResult] {
+        let enabledSites = settingsStore.enabledSiteTargets
+        let planned = speedTestController.budget.siteRequestCount
+        if isLive, !speedTestController.liveSiteResults.isEmpty {
+            var merged = speedTestController.liveSiteResults
+            if !isSingleTestRunning {
+                let existingIDs = Set(merged.map { $0.site.id })
+                for site in enabledSites where !existingIDs.contains(site.id) {
+                    merged.append(
+                        SiteMeasurementResult(
+                            site: site,
+                            targetURL: site.urlString,
+                            plannedAttempts: planned,
+                            attempts: []
+                        )
+                    )
+                }
+            }
+            return merged
+        }
+        return enabledSites.map { site in
+            SiteMeasurementResult(
+                site: site,
+                targetURL: site.urlString,
+                plannedAttempts: planned,
+                attempts: []
+            )
+        }
     }
 
     private var siteConfigButton: some View {
@@ -143,32 +230,28 @@ struct DashboardView: View {
         }
     }
 
-    private var isLive: Bool {
-        speedTestController.hasLiveSessionData
-    }
-
     private var displayedDownloadMbps: String {
-        guard isLive else { return sample.downloadMbps }
+        guard isLive else { return "—" }
         return MeasurementMath.formatMbps(speedTestController.liveDownloadMbps, decimals: 1)
     }
 
     private var displayedUploadMbps: String {
-        guard isLive else { return sample.uploadMbps }
+        guard isLive else { return "—" }
         return MeasurementMath.formatMbps(speedTestController.liveUploadMbps, decimals: 1)
     }
 
     private var displayedIdleLatency: String {
-        guard isLive else { return sample.idleLatency }
+        guard isLive else { return "—" }
         return MeasurementMath.formatMs(speedTestController.liveIdleLatency?.medianMs, includeUnit: false)
     }
 
     private var displayedLoadedLatency: String {
-        guard isLive else { return sample.loadedLatency }
+        guard isLive else { return "—" }
         return MeasurementMath.formatMs(speedTestController.liveLoadedLatency?.medianMs, includeUnit: false)
     }
 
     private var displayedLatencyDelta: String? {
-        guard isLive else { return sample.latencyIncrease }
+        guard isLive else { return nil }
         return speedTestController.liveLatencyDeltaBadge
     }
 
@@ -198,6 +281,104 @@ struct DashboardView: View {
         }
     }
 
+    // MARK: - Live Stage Progress Strip
+
+    private var stageProgressStrip: some View {
+        let mode = speedTestController.activeMode
+        let currentIndex = activeStageIndex(for: speedTestController.phase, mode: mode)
+        let stages: [String] = mode == .full
+            ? ["空闲延迟", "下载与负载延迟", "上传速度", "网站响应"]
+            : ["测速核心", "网站响应"]
+
+        return HStack(spacing: 10) {
+            ForEach(Array(stages.enumerated()), id: \.offset) { idx, title in
+                let isDone = idx < currentIndex
+                let isCurrent = idx == currentIndex
+                HStack(spacing: 5) {
+                    if isDone {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(GlassPalette.green)
+                    } else if isCurrent {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Circle()
+                            .strokeBorder(GlassPalette.secondary.opacity(0.45), lineWidth: 1.2)
+                            .frame(width: 11, height: 11)
+                    }
+                    Text(title)
+                        .font(.system(size: 12, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(isCurrent ? GlassPalette.ink : (isDone ? successTextColor : GlassPalette.secondary))
+                }
+                if idx < stages.count - 1 {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(GlassPalette.secondary.opacity(0.45))
+                }
+            }
+            Spacer(minLength: 8)
+            Text(speedTestController.phase.statusText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(successTextColor)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(GlassPalette.green.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(GlassPalette.green.opacity(0.24), lineWidth: 1)
+        )
+    }
+
+    private func activeStageIndex(for phase: MeasurementPhase, mode: SpeedTestRunMode) -> Int {
+        if mode == .sitesOnly {
+            switch phase {
+            case .suspendingVPN, .preparingCore: return 0
+            case .testingSites: return 1
+            case .restoringVPN, .completed: return 2
+            default: return 0
+            }
+        }
+        switch phase {
+        case .suspendingVPN, .preparingCore, .idleLatency: return 0
+        case .downloading: return 1
+        case .uploading: return 2
+        case .testingSites: return 3
+        case .restoringVPN, .completed: return 4
+        default: return 0
+        }
+    }
+
+    private var unsubscribedStrip: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "tray")
+                .font(.system(size: 13))
+                .foregroundStyle(warningTextColor)
+            Text("尚未导入设备订阅，导入面板的 sing-box 订阅后即可对全部 13 种协议执行真实测速与网站探测。")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(warningTextColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Button("前往订阅管理", action: onOpenSubscriptions)
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(GlassPalette.ink)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 4)
+                .background(.white.opacity(0.58), in: Capsule())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
+        )
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 7) {
@@ -212,35 +393,41 @@ struct DashboardView: View {
                 HStack(spacing: 9) {
                     Text("测速端点")
                     Text(speedTestController.endpoint.host)
-                    if !isLive {
-                        Text("示例数据")
-                            .font(.caption)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .overlay(Capsule().strokeBorder(GlassPalette.secondary.opacity(0.3)))
-                    } else if speedTestController.isRunning && !speedTestController.isComparisonRunning {
+                    if isSingleTestRunning {
                         HStack(spacing: 5) {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text(speedTestController.phase.statusText)
+                            Text("真实测速中")
                                 .font(.caption)
                                 .foregroundStyle(successTextColor)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
                         .background(GlassPalette.green.opacity(0.14), in: Capsule())
-                    } else {
-                        Text("实测数据")
+                    } else if isLive {
+                        let badgeLabel = speedTestController.liveDataIsHistorical ? "历史实测" : "实测数据"
+                        Text(badgeLabel)
                             .font(.caption)
                             .foregroundStyle(successTextColor)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(GlassPalette.green.opacity(0.14), in: Capsule())
                         if let report = speedTestController.lastSingleReport {
+                            Text(Self.shortDateTimeString(report.finishedAt))
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(GlassPalette.secondary)
                             if report.totalPayloadBytes > 0 {
-                                Text("流量 \(MeasurementMath.formatMegabytes(report.totalPayloadBytes))")
+                                Text("· 流量 \(MeasurementMath.formatMegabytes(report.totalPayloadBytes))")
                                     .font(.caption)
                                     .foregroundStyle(GlassPalette.secondary)
+                            }
+                            if let testedTag = speedTestController.activeTestedNodeTag,
+                               let selectedTag = subscriptionStore.selectedNode?.tag,
+                               testedTag != selectedTag {
+                                Text("· 报告节点：\(testedTag)")
+                                    .font(.caption)
+                                    .foregroundStyle(warningTextColor)
                             }
                             Button {
                                 NSPasteboard.general.clearContents()
@@ -260,6 +447,12 @@ struct DashboardView: View {
                             .buttonStyle(.plain)
                             .help("复制本次测速的 Markdown 摘要到剪贴板")
                         }
+                    } else {
+                        Text(subscriptionStore.selectedNode == nil ? "未导入订阅" : "待测速")
+                            .font(.caption)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .overlay(Capsule().strokeBorder(GlassPalette.secondary.opacity(0.3)))
                     }
                 }
                 .font(.system(size: 14))
@@ -308,8 +501,9 @@ struct DashboardView: View {
                         .foregroundStyle(warningTextColor)
                         .lineLimit(1)
                 } else {
-                    Text(sample.nodeName)
-                        .font(.system(size: 16, weight: .medium))
+                    Text("未导入订阅节点")
+                        .font(.system(size: 15.5, weight: .medium))
+                        .foregroundStyle(GlassPalette.secondary)
                         .lineLimit(1)
                 }
 
@@ -319,7 +513,7 @@ struct DashboardView: View {
             }
             .padding(.horizontal, 16)
             .frame(height: 41)
-            .modifier(PreviewControlSurface())
+            .modifier(ControlSurface())
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -351,7 +545,7 @@ struct DashboardView: View {
                 }
             }
             .frame(width: 43, height: 41)
-            .modifier(PreviewControlSurface())
+            .modifier(ControlSurface())
             .opacity(subscriptionStore.hasSubscription ? 1 : 0.58)
             .contentShape(Rectangle())
         }
@@ -418,10 +612,13 @@ struct DashboardView: View {
     }
 
     private var nodeStatusDotColor: Color {
-        if subscriptionStore.hasSubscription && subscriptionStore.selectedNode == nil {
+        if subscriptionStore.selectedNode != nil {
+            return GlassPalette.green
+        }
+        if subscriptionStore.hasSubscription {
             return .orange
         }
-        return GlassPalette.green
+        return GlassPalette.secondary.opacity(0.5)
     }
 
     private var nodeSelectorHelpText: String {
@@ -429,9 +626,9 @@ struct DashboardView: View {
             return "当前已选真实节点：\(node.tag)（\(node.protocolKind.displayName)），点击切换节点"
         }
         if subscriptionStore.hasSubscription {
-            return "当前订阅未包含 Darwin sing-box 支持的协议节点，点击查看详情"
+            return "当前订阅未包含内置 sing-box 支持的协议节点，点击查看详情"
         }
-        return "节点选择 · 当前展示示例节点，点击前往「订阅管理」导入真实设备订阅"
+        return "尚未导入设备订阅，点击前往「订阅管理」导入"
     }
 
     private var nodeSelectorAccessibilityLabel: String {
@@ -441,7 +638,7 @@ struct DashboardView: View {
         if subscriptionStore.hasSubscription {
             return "选择节点，当前订阅无可选节点"
         }
-        return "选择节点，当前为示例节点 \(sample.nodeName)"
+        return "选择节点，尚未导入订阅"
     }
 
     private var refreshButtonHelpText: String {
@@ -455,7 +652,8 @@ struct DashboardView: View {
     }
 
     private var downloadCard: some View {
-        GlassPanel {
+        let isPlaceholder = displayedDownloadMbps == "—"
+        return GlassPanel {
             ZStack(alignment: .topTrailing) {
                 RadialGradient(
                     colors: [Color.green.opacity(0.18), .clear],
@@ -490,9 +688,12 @@ struct DashboardView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(displayedDownloadMbps)
                             .font(.system(size: 73, weight: .bold, design: .rounded))
-                            .tracking(-3)
+                            .tracking(isPlaceholder ? 0 : -3)
+                            .foregroundStyle(isPlaceholder ? GlassPalette.secondary.opacity(0.55) : GlassPalette.ink)
                             .monospacedDigit()
-                        Text("Mbps").font(.system(size: 29, weight: .semibold))
+                        Text("Mbps")
+                            .font(.system(size: 29, weight: .semibold))
+                            .foregroundStyle(isPlaceholder ? GlassPalette.secondary.opacity(0.55) : GlassPalette.ink)
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.68)
@@ -589,9 +790,16 @@ struct DashboardView: View {
         .disabled(disabled)
         .help(subscriptionStore.selectedNode == nil ? "请先在「订阅管理」导入并选择可用节点" : "跳过大流量带宽测速，仅测试已启用的 \(settingsStore.enabledSiteTargets.count) 个常用网站响应")
     }
+
+    private static func shortDateTimeString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
 }
 
-private struct PreviewControlSurface: ViewModifier {
+private struct ControlSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(.white.opacity(0.38), in: RoundedRectangle(cornerRadius: 17))
@@ -636,6 +844,7 @@ private struct SummaryMetric: View {
     var difference: String?
 
     var body: some View {
+        let isPlaceholder = number == "—"
         GlassPanel {
             ZStack(alignment: .bottomTrailing) {
                 WaveFill()
@@ -659,8 +868,11 @@ private struct SummaryMetric: View {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(number)
                             .font(.system(size: 33, weight: .bold, design: .rounded))
+                            .foregroundStyle(isPlaceholder ? GlassPalette.secondary.opacity(0.55) : GlassPalette.ink)
                             .monospacedDigit()
-                        Text(unit).font(.system(size: 21, weight: .medium))
+                        Text(unit)
+                            .font(.system(size: 21, weight: .medium))
+                            .foregroundStyle(isPlaceholder ? GlassPalette.secondary.opacity(0.55) : GlassPalette.ink)
                         if let difference {
                             Text(difference)
                                 .font(.system(size: 13, weight: .semibold))

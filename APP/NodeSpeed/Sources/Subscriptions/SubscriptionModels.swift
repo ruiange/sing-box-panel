@@ -32,9 +32,11 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
              .vlessWSTLS,
              .vlessH2Reality,
              .vlessGRPCReality,
-             .anyTLS:
+             .anyTLS,
+             .naiveHTTP2,
+             .naiveHTTP3:
             return true
-        case .chainedShadowsocks, .vlessOther, .naiveHTTP2, .naiveHTTP3, .unsupported:
+        case .chainedShadowsocks, .vlessOther, .unsupported:
             return false
         }
     }
@@ -107,6 +109,10 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
             return "VLESS gRPC Reality"
         case .anyTLS:
             return "AnyTLS"
+        case .naiveHTTP2:
+            return "Naive HTTP/2"
+        case .naiveHTTP3:
+            return "Naive HTTP/3"
         default:
             return displayName
         }
@@ -125,14 +131,14 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
              .vlessWSTLS,
              .vlessH2Reality,
              .vlessGRPCReality,
-             .anyTLS:
+             .anyTLS,
+             .naiveHTTP2,
+             .naiveHTTP3:
             return nil
         case .chainedShadowsocks(let reason):
             return reason
         case .vlessOther:
             return "该 VLESS 配置变体未包含完整传输或安全参数，暂未支持"
-        case .naiveHTTP2, .naiveHTTP3:
-            return "Naive 协议需要额外 Cronet / Naive 核心支持，Darwin 内置 sing-box 暂未支持"
         case .unsupported:
             return "Darwin 内置 sing-box 暂未支持该协议"
         }
@@ -177,6 +183,26 @@ struct SubscriptionNode: Identifiable, Equatable, Sendable {
     var endpointSummary: String? {
         guard let server, !server.isEmpty else { return nil }
         return SubscriptionURLNormalizer.formatHostPort(host: server, port: serverPort)
+    }
+
+    /// The remote host dialed on the physical network (outer transport `server` for single-hop chains).
+    /// Returns `nil` when a chained outbound lacks outer JSON or chains through yet another detour.
+    var effectiveDirectServerHost: String? {
+        if detourTag != nil {
+            guard let data = detourOutboundJSON,
+                  let outer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  outer["detour"] == nil,
+                  let host = (outer["server"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !host.isEmpty else {
+                return nil
+            }
+            return host
+        }
+        guard let host = server?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty else {
+            return nil
+        }
+        return host
     }
 }
 

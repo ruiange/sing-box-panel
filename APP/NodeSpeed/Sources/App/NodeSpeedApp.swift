@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 private final class NodeSpeedAppDelegate: NSObject, NSApplicationDelegate {
@@ -9,14 +10,79 @@ private final class NodeSpeedAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Single app-lifetime owner for all stateful stores and background observers.
+/// Constructed lazily inside `@StateObject` so SwiftUI `App` re-initialization
+/// never duplicates Keychain loads, Combine observers, or benchmark schedulers.
+@MainActor
+private final class AppRuntime: ObservableObject {
+    let subscriptionStore: SubscriptionStore
+    let vpnController: VPNConnectionController
+    let settingsStore: AppSettingsStore
+    let speedTestController: SpeedTestController
+
+    private var cancellables = Set<AnyCancellable>()
+
+    init() {
+        let subscriptions = SubscriptionStore()
+        let vpn = VPNConnectionController()
+        let settings = AppSettingsStore()
+        let measurements = SpeedTestController()
+
+        self.subscriptionStore = subscriptions
+        self.vpnController = vpn
+        self.settingsStore = settings
+        self.speedTestController = measurements
+
+        vpn.updateSubscriptionNodeBypassHosts(subscriptions.supportedNodes)
+        vpn.updateRuntimeOptions(
+            settings.options,
+            currentNode: subscriptions.selectedNode,
+            panelHost: subscriptions.activeSubscription?.source.host,
+            markReloadNeeded: false
+        )
+
+        settings.$options
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak vpn, weak subscriptions] newOptions in
+                guard let vpn, let subscriptions else { return }
+                vpn.updateRuntimeOptions(
+                    newOptions,
+                    currentNode: subscriptions.selectedNode,
+                    panelHost: subscriptions.activeSubscription?.source.host,
+                    markReloadNeeded: true
+                )
+            }
+            .store(in: &cancellables)
+
+        measurements.observeAutoBenchmark(settings: settings, subscriptions: subscriptions, vpn: vpn)
+
+        subscriptions.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        vpn.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        settings.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        measurements.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+}
+
 @main
 struct NodeSpeedApp: App {
     @NSApplicationDelegateAdaptor(NodeSpeedAppDelegate.self) private var appDelegate
-    @StateObject private var subscriptionStore = SubscriptionStore()
-    @StateObject private var vpnController = VPNConnectionController()
-    @StateObject private var settingsStore = AppSettingsStore()
-    @StateObject private var speedTestController = SpeedTestController()
+    @StateObject private var runtime = AppRuntime()
     @State private var selectedPage: AppPage = .vpn
+
+    private var subscriptionStore: SubscriptionStore { runtime.subscriptionStore }
+    private var vpnController: VPNConnectionController { runtime.vpnController }
+    private var settingsStore: AppSettingsStore { runtime.settingsStore }
+    private var speedTestController: SpeedTestController { runtime.speedTestController }
 
     var body: some Scene {
         Window("趣多多", id: "main") {
@@ -135,10 +201,6 @@ private struct VPNMenuBarContent: View {
             if best.id != subscriptionStore.selectedNodeID {
                 Button("切换至最优节点（\(best.protocolKind.badgeTitle)）") {
                     subscriptionStore.selectNode(best.id)
-                    vpnController.handleNodeSelectionChanged(
-                        to: subscriptionStore.selectedNode,
-                        panelHost: subscriptionStore.activeSubscription?.source.host
-                    )
                 }
             }
         }
@@ -197,10 +259,6 @@ private struct VPNMenuBarContent: View {
                 ForEach(subscriptionStore.supportedNodes) { node in
                     Button {
                         subscriptionStore.selectNode(node.id)
-                        vpnController.handleNodeSelectionChanged(
-                            to: subscriptionStore.selectedNode,
-                            panelHost: subscriptionStore.activeSubscription?.source.host
-                        )
                     } label: {
                         Text(menuNodeTitle(for: node))
                     }

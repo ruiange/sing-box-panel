@@ -5,6 +5,10 @@ import OSLog
 
 @MainActor
 final class VPNConnectionController: ObservableObject {
+    enum MeasurementTunnelState {
+        case inactive, connected, unavailable
+    }
+
     private enum PreferenceKeys {
         static let routingMode = "NodeSpeed.vpn.routingMode"
     }
@@ -23,6 +27,9 @@ final class VPNConnectionController: ObservableObject {
     private let defaults: UserDefaults
     private let logger = Logger(subsystem: "com.ruiange.quduoduo", category: "VPN")
     private var tunnelManager: NETunnelProviderManager?
+    private var didLoadTunnelManagers = false
+    private var configurationRequestsInFlight = 0
+    private var sessionRevision = UUID()
     private var statusObserver: NSObjectProtocol?
     private var runtimeOptions: VPNRuntimeOptions = .default
     private var subscriptionNodeBypassHosts: [String] = []
@@ -47,10 +54,12 @@ final class VPNConnectionController: ObservableObject {
     func updateSubscriptionNodeBypassHosts(_ nodes: [SubscriptionNode]) {
         var hosts: [String] = []
         for node in nodes where node.isSupported {
-            if let server = node.server?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !server.isEmpty,
-               !hosts.contains(server) {
-                hosts.append(server)
+            for candidate in [node.effectiveDirectServerHost, node.server] {
+                if let server = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !server.isEmpty,
+                   !hosts.contains(server) {
+                    hosts.append(server)
+                }
             }
         }
         subscriptionNodeBypassHosts = hosts
@@ -148,6 +157,9 @@ final class VPNConnectionController: ObservableObject {
     }
 
     func connect(node: SubscriptionNode?, panelHost: String?) async {
+        sessionRevision = UUID()
+        configurationRequestsInFlight += 1
+        defer { configurationRequestsInFlight -= 1 }
         guard let node else {
             connectionState = .failed(message: VPNConfigBuildError.noNodeSelected.localizedDescription)
             statusBannerMessage = VPNConfigBuildError.noNodeSelected.localizedDescription
@@ -216,11 +228,30 @@ final class VPNConnectionController: ObservableObject {
 
             if manager.connection.status == .connected,
                let session = manager.connection as? NETunnelProviderSession {
-                let reloaded = await sendReloadMessage(to: session)
-                if reloaded {
+                switch await sendReloadMessage(to: session) {
+                case .reloaded:
                     syncFromNEStatus(manager.connection.status, connectedDate: manager.connection.connectedDate)
                     logger.info("Hot-reloaded NEPacketTunnelProvider: mode=\(self.routingMode.rawValue, privacy: .public)")
                     return
+                case .failed:
+                    let detail = SharedTunnelContainer.readLastTunnelError()
+                        ?? "热重载 VPN 配置失败，请检查节点配置后重试。"
+                    connectionState = .failed(message: detail)
+                    statusBannerMessage = detail
+                    telemetry.stopStreaming()
+                    manager.connection.stopVPNTunnel()
+                    logger.error("PacketTunnel hot-reload returned failure")
+                    return
+                case .unavailable:
+                    if manager.connection.status == .connected {
+                        let detail = "热重载 VPN 隧道无响应，请断开后重新连接。"
+                        connectionState = .failed(message: detail)
+                        statusBannerMessage = detail
+                        telemetry.stopStreaming()
+                        manager.connection.stopVPNTunnel()
+                        logger.error("PacketTunnel hot-reload timed out or unavailable while connected")
+                        return
+                    }
                 }
             }
 
@@ -244,6 +275,7 @@ final class VPNConnectionController: ObservableObject {
     }
 
     func disconnect() {
+        sessionRevision = UUID()
         hasPendingSettingsReload = false
         telemetry.stopStreaming()
         if let manager = tunnelManager {
@@ -259,6 +291,62 @@ final class VPNConnectionController: ObservableObject {
         telemetry.stopStreaming(resetMetrics: false)
     }
 
+    /// A restored system tunnel can already be connected before our initial
+    /// status notification. Resolve preferences before treating it as inactive.
+    func resolveMeasurementTunnelState() async -> MeasurementTunnelState {
+        guard isTunnelExtensionEmbedded else { return .inactive }
+        if tunnelManager == nil && !didLoadTunnelManagers {
+            await loadTunnelManager()
+        }
+        return measurementTunnelState
+    }
+
+    var measurementTunnelState: MeasurementTunnelState {
+        guard isTunnelExtensionEmbedded else { return .inactive }
+        guard configurationRequestsInFlight == 0,
+              connectionState != .connecting, connectionState != .disconnecting else { return .unavailable }
+        guard let manager = tunnelManager else { return didLoadTunnelManagers ? .inactive : .unavailable }
+        switch manager.connection.status {
+        case .connected:
+            return connectionState.isConnected ? .connected : .unavailable
+        case .disconnected:
+            return connectionState.isConnected ? .unavailable : .inactive
+        default:
+            return .unavailable
+        }
+    }
+
+    /// Query the live provider. The shared JSON file is the requested configuration
+    /// and can already have been replaced before an attempted reload has succeeded.
+    func appliedExcludedHostsForMeasurement() async -> [String]? {
+        guard measurementTunnelState == .connected,
+              let session = tunnelManager?.connection as? NETunnelProviderSession else { return nil }
+        let revision = sessionRevision
+        let connectedDate = session.connectedDate
+        let messages = AsyncStream<Data> { continuation in
+            let timeout = Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in timeout.cancel() }
+            do {
+                try session.sendProviderMessage(Data(SharedTunnelContainer.excludedHostsMessage.utf8)) { data in
+                    if let data { continuation.yield(data) }
+                    continuation.finish()
+                }
+            } catch {
+                continuation.finish()
+            }
+        }
+        for await data in messages {
+            guard !Task.isCancelled, sessionRevision == revision,
+                  measurementTunnelState == .connected, tunnelManager?.connection === session,
+                  session.connectedDate == connectedDate else { return nil }
+            return try? JSONDecoder().decode([String].self, from: data)
+        }
+        return nil
+    }
+
     /// Temporarily pauses our own VPN tunnel before speed measurement to prevent double-hop distortion.
     func suspendForMeasurement() async -> Bool {
         guard connectionState.isConnected || connectionState == .connecting else {
@@ -266,7 +354,12 @@ final class VPNConnectionController: ObservableObject {
         }
         disconnect()
         for _ in 0..<40 {
-            if connectionState == .disconnected {
+            if measurementTunnelState == .inactive {
+                break
+            }
+            if let manager = tunnelManager,
+               manager.connection.status == .disconnected || manager.connection.status == .invalid,
+               !connectionState.isConnected && connectionState != .connecting && connectionState != .disconnecting {
                 break
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
@@ -282,31 +375,57 @@ final class VPNConnectionController: ObservableObject {
         await connect(node: node, panelHost: panelHost)
     }
 
-    private func sendReloadMessage(to session: NETunnelProviderSession) async -> Bool {
-        await withCheckedContinuation { continuation in
+    private enum ReloadMessageOutcome {
+        case reloaded
+        case failed
+        case unavailable
+    }
+
+    private func sendReloadMessage(to session: NETunnelProviderSession) async -> ReloadMessageOutcome {
+        let responses = AsyncStream<ReloadMessageOutcome> { continuation in
+            let timeout = Task {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                continuation.yield(.unavailable)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in timeout.cancel() }
             do {
                 try session.sendProviderMessage(Data("reload".utf8)) { response in
                     guard let response,
                           let text = String(data: response, encoding: .utf8) else {
-                        continuation.resume(returning: false)
+                        continuation.yield(.unavailable)
+                        continuation.finish()
                         return
                     }
-                    continuation.resume(returning: text == "ok")
+                    if text == "ok" {
+                        continuation.yield(.reloaded)
+                    } else if text == "err" {
+                        continuation.yield(.failed)
+                    } else {
+                        continuation.yield(.unavailable)
+                    }
+                    continuation.finish()
                 }
             } catch {
-                continuation.resume(returning: false)
+                continuation.yield(.unavailable)
+                continuation.finish()
             }
         }
+        for await outcome in responses {
+            return outcome
+        }
+        return .unavailable
     }
 
     private func loadTunnelManager() async {
         do {
             let managers = try await loadAllManagers()
+            didLoadTunnelManagers = true
             let matched = managers.first { manager in
                 (manager.protocolConfiguration as? NETunnelProviderProtocol)?
                     .providerBundleIdentifier == VPNTunnelMetadata.expectedTunnelBundleIdentifier
             }
-            if let matched {
+            if tunnelManager == nil, let matched {
                 attachManager(matched)
             }
         } catch {
@@ -319,6 +438,7 @@ final class VPNConnectionController: ObservableObject {
             return tunnelManager
         }
         let managers = try await loadAllManagers()
+        didLoadTunnelManagers = true
         if let existing = managers.first(where: {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?
                 .providerBundleIdentifier == VPNTunnelMetadata.expectedTunnelBundleIdentifier

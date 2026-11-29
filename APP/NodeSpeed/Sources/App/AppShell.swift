@@ -27,13 +27,14 @@ struct AppShell: View {
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var speedTestController: SpeedTestController
     @Binding var selection: AppPage
+    @State private var settingsTab: SettingsView.SectionTab = .rules
 
     var body: some View {
         ZStack {
             GlassBackdrop().ignoresSafeArea()
             HStack(alignment: .top, spacing: 0) {
                 sidebar
-                    .frame(width: 202)
+                    .frame(width: 214)
                     .padding(.leading, 6)
                     .padding(.vertical, 8)
                 ScrollView {
@@ -48,7 +49,10 @@ struct AppShell: View {
                                 speedTestController: speedTestController,
                                 onOpenSubscriptions: { selection = .subscriptions },
                                 onOpenSpeedTest: { selection = .speed },
-                                onOpenSettings: { selection = .settings }
+                                onOpenSettings: { tab in
+                                    settingsTab = tab
+                                    selection = .settings
+                                }
                             )
                         case .speed:
                             DashboardView(
@@ -67,21 +71,32 @@ struct AppShell: View {
                                 onOpenSubscriptions: { selection = .subscriptions }
                             )
                         case .history:
-                            HistoryView(speedTestController: speedTestController)
+                            HistoryView(
+                                speedTestController: speedTestController,
+                                onInspectSingleReport: { report in
+                                    speedTestController.loadReportIntoDashboard(report)
+                                    selection = .speed
+                                }
+                            )
                         case .settings:
                             SettingsView(
                                 subscriptionStore: subscriptionStore,
                                 vpnController: vpnController,
                                 telemetry: vpnController.telemetry,
                                 settingsStore: settingsStore,
-                                speedTestController: speedTestController
+                                speedTestController: speedTestController,
+                                selectedTab: $settingsTab
                             )
+                            .onDisappear { settingsTab = .rules }
                         case .subscriptions:
                             SubscriptionsView(
                                 store: subscriptionStore,
                                 onReturnToHome: { selection = .vpn },
                                 onSubscriptionRemoved: {
-                                    speedTestController.cancelCurrentRun(restoreVPNIfNeeded: false)
+                                    speedTestController.cancelCurrentRun(
+                                        restoreVPNIfNeeded: false,
+                                        clearSuspendedContext: true
+                                    )
                                     vpnController.disconnect()
                                 }
                             )
@@ -99,55 +114,13 @@ struct AppShell: View {
         }
         .foregroundStyle(GlassPalette.ink)
         .onAppear {
-            vpnController.updateSubscriptionNodeBypassHosts(subscriptionStore.supportedNodes)
-            vpnController.updateRuntimeOptions(
-                settingsStore.options,
-                currentNode: subscriptionStore.selectedNode,
-                panelHost: subscriptionStore.activeSubscription?.source.host,
-                markReloadNeeded: false
-            )
-            speedTestController.refreshExternalVPNCheck(
-                ourVPNConnected: vpnController.connectionState.isConnected
-            )
-            speedTestController.configureAutoBenchmarkScheduler(
-                settingsStore: settingsStore,
-                subscriptionStore: subscriptionStore,
-                vpnController: vpnController
-            )
-        }
-        .onChange(of: settingsStore.options) { newOptions in
-            vpnController.updateRuntimeOptions(
-                newOptions,
-                currentNode: subscriptionStore.selectedNode,
-                panelHost: subscriptionStore.activeSubscription?.source.host,
-                markReloadNeeded: true
-            )
-        }
-        .onChange(of: settingsStore.autoBenchmark) { _ in
-            speedTestController.configureAutoBenchmarkScheduler(
-                settingsStore: settingsStore,
-                subscriptionStore: subscriptionStore,
-                vpnController: vpnController
-            )
-        }
-        .onChange(of: subscriptionStore.supportedNodes.map(\.id)) { _ in
-            vpnController.updateSubscriptionNodeBypassHosts(subscriptionStore.supportedNodes)
             vpnController.refreshConfigPreview(
                 for: subscriptionStore.selectedNode,
                 panelHost: subscriptionStore.activeSubscription?.source.host
             )
-            speedTestController.configureAutoBenchmarkScheduler(
-                settingsStore: settingsStore,
-                subscriptionStore: subscriptionStore,
-                vpnController: vpnController
+            speedTestController.refreshExternalVPNCheck(
+                ourVPNConnected: vpnController.connectionState.isConnected
             )
-        }
-        .onChange(of: subscriptionStore.selectedNodeID) { _ in
-            vpnController.handleNodeSelectionChanged(
-                to: subscriptionStore.selectedNode,
-                panelHost: subscriptionStore.activeSubscription?.source.host
-            )
-            speedTestController.handleSelectedNodeChanged(to: subscriptionStore.selectedNode)
         }
         .onChange(of: subscriptionStore.activeSubscription?.source.lastSyncedAt) { _ in
             vpnController.refreshConfigPreview(
@@ -198,18 +171,20 @@ struct AppShell: View {
         return Button {
             selection = page
         } label: {
-            HStack(spacing: 13) {
+            HStack(spacing: 10) {
                 Image(systemName: page.symbol)
-                    .font(.system(size: 20, weight: .medium))
+                    .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(selected ? GlassPalette.green : GlassPalette.secondary)
-                    .frame(width: 24)
+                    .frame(width: 22)
                 Text(page.rawValue)
-                    .font(.system(size: 16.5, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 16, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
-                Spacer(minLength: 0)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
                 sidebarTrailingIndicator(for: page)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 15)
+            .padding(.horizontal, 12)
             .frame(height: 46)
             .background {
                 if selected {
@@ -240,7 +215,10 @@ struct AppShell: View {
                     .frame(width: 8, height: 8)
             }
         case .speed:
-            if speedTestController.isRunning && !speedTestController.isComparisonRunning && !speedTestController.isProbingAllNodes {
+            if speedTestController.isRunning
+                && !speedTestController.isComparisonRunning
+                && !speedTestController.isProbingAllNodes
+                && !speedTestController.isAutoBenchmarkRunning {
                 ProgressView()
                     .controlSize(.mini)
             }

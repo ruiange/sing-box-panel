@@ -1,6 +1,7 @@
 import Combine
 import Darwin
 import Foundation
+import Network
 import OSLog
 
 enum NodeLatencyProbeState: Equatable, Sendable {
@@ -29,6 +30,7 @@ final class SpeedTestController: ObservableObject {
 
     // Live single-node dashboard readings (nil = missing/not measured yet, distinct from 0)
     @Published private(set) var hasLiveSessionData: Bool = false
+    @Published private(set) var liveDataIsHistorical: Bool = false
     @Published private(set) var activeTestedNodeTag: String?
     @Published private(set) var activeTestedProtocol: NodeProtocolKind?
     @Published private(set) var liveDownloadMbps: Double?
@@ -70,6 +72,10 @@ final class SpeedTestController: ObservableObject {
 
     private var schedulerTask: Task<Void, Never>?
     private var hasRunLaunchBenchmark = false
+    private var isViewingPinnedHistoricalReport = false
+    private var autoBenchmarkTrigger: AutoBenchmarkSummary.Trigger?
+    private var appObservers = Set<AnyCancellable>()
+    private weak var appSettings: AppSettingsStore?
 
     init(historyStore: any MeasurementHistoryStoring = FileMeasurementHistoryStore()) {
         self.historyStore = historyStore
@@ -78,7 +84,7 @@ final class SpeedTestController: ObservableObject {
     }
 
     var isRunning: Bool {
-        phase.isRunning || isProbingAllNodes || isAutoBenchmarkRunning
+        phase.isRunning || isComparisonRunning || isProbingAllNodes || isAutoBenchmarkRunning
     }
 
     var recommendedBestScore: NodeBenchmarkScore? {
@@ -128,26 +134,147 @@ final class SpeedTestController: ObservableObject {
     }
 
     func handleSelectedNodeChanged(to node: SubscriptionNode?) {
+        isViewingPinnedHistoricalReport = false
         if isRunning && !isComparisonRunning && !isProbingAllNodes && !isAutoBenchmarkRunning {
             cancelCurrentRun()
         }
-        if let last = lastSingleReport, let node, last.nodeTag != node.tag {
+        restoreLatestReportIfIdle(for: node)
+    }
+
+    func restoreLatestReportIfIdle(for node: SubscriptionNode?) {
+        let isForegroundSingleRunning = phase.isRunning && !isComparisonRunning && !isProbingAllNodes && !isAutoBenchmarkRunning
+        guard !isForegroundSingleRunning else { return }
+        if isViewingPinnedHistoricalReport && hasLiveSessionData { return }
+
+        guard let node else {
             clearLiveDashboardReadings()
+            return
+        }
+
+        // Already showing a real report for this exact node.
+        if hasLiveSessionData,
+           let current = lastSingleReport,
+           current.nodeTag == node.tag,
+           current.nodeProtocol == node.protocolKind {
+            return
+        }
+
+        if let matched = latestHistoricalReport(for: node) {
+            applyReportToDashboard(matched, isHistorical: true)
+        } else {
+            clearLiveDashboardReadings()
+        }
+    }
+
+    func loadReportIntoDashboard(_ report: NodeMeasurementReport) {
+        let isForegroundSingleRunning = phase.isRunning && !isComparisonRunning && !isProbingAllNodes && !isAutoBenchmarkRunning
+        guard !isForegroundSingleRunning else { return }
+        isViewingPinnedHistoricalReport = true
+        applyReportToDashboard(report, isHistorical: true)
+    }
+
+    private func latestHistoricalReport(for node: SubscriptionNode) -> NodeMeasurementReport? {
+        for record in history {
+            switch record {
+            case .single(let report):
+                if report.nodeTag == node.tag && report.nodeProtocol == node.protocolKind {
+                    return report
+                }
+            case .comparison(let comparison):
+                if let report = comparison.results.first(where: {
+                    $0.nodeTag == node.tag && $0.nodeProtocol == node.protocolKind
+                }) {
+                    return report
+                }
+            }
+        }
+        return nil
+    }
+
+    private func applyReportToDashboard(_ report: NodeMeasurementReport, isHistorical: Bool) {
+        hasLiveSessionData = true
+        liveDataIsHistorical = isHistorical
+        activeMode = report.mode
+        activeTestedNodeTag = report.nodeTag
+        activeTestedProtocol = report.nodeProtocol
+        liveDownloadMbps = report.download?.mbps
+        liveUploadMbps = report.upload?.mbps
+        liveIdleLatency = report.idleLatency
+        liveLoadedLatency = report.loadedLatency
+        liveThroughputSamples = report.download?.samples ?? []
+        liveSiteResults = report.siteResults
+        lastSingleReport = report
+        if !isRunning {
+            phase = .idle
         }
     }
 
     // MARK: - Scheduled Auto-Benchmark & Best-Node Selection
 
-    func configureAutoBenchmarkScheduler(
+    func observeAutoBenchmark(settings: AppSettingsStore, subscriptions: SubscriptionStore, vpn: VPNConnectionController) {
+        appObservers.removeAll()
+        appSettings = settings
+        // @Published emits before the assignment. Deliver on the following main turn so related
+        // values (the active subscription and its selected node) form one committed snapshot.
+        let candidates = subscriptions.$activeSubscription.map { $0?.parsed.supportedNodes ?? [] }.removeDuplicates()
+        var previousNodes: [SubscriptionNode] = []
+        settings.$autoBenchmark.removeDuplicates().combineLatest(candidates)
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak subscriptions, weak settings, weak vpn] values in
+                guard let self, let subscriptions, let settings, let vpn else { return }
+                let (options, nodes) = values
+                guard options == settings.autoBenchmark, nodes == subscriptions.supportedNodes else { return }
+                if previousNodes != nodes {
+                    if !previousNodes.isEmpty && self.isRunning {
+                        if nodes.isEmpty {
+                            self.cancelCurrentRun(restoreVPNIfNeeded: false, clearSuspendedContext: true)
+                        } else {
+                            self.updateBenchmarkRestoreTarget(subscriptions)
+                            self.cancelCurrentRun()
+                        }
+                    }
+                    previousNodes = nodes
+                    self.nodeScores.removeAll()
+                    self.nodeLatencies.removeAll()
+                    self.lastAutoBenchmark = nil
+                    vpn.updateSubscriptionNodeBypassHosts(nodes)
+                    vpn.refreshConfigPreview(for: subscriptions.selectedNode, panelHost: subscriptions.activeSubscription?.source.host)
+                    self.restoreLatestReportIfIdle(for: subscriptions.selectedNode)
+                }
+                self.configureAutoBenchmarkScheduler(settingsStore: settings, subscriptionStore: subscriptions, vpnController: vpn)
+            }
+            .store(in: &appObservers)
+
+        subscriptions.$selectedNodeID.removeDuplicates().dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak subscriptions, weak vpn] id in
+                guard let subscriptions, subscriptions.selectedNodeID == id else { return }
+                let node = subscriptions.selectedNode
+                self?.updateBenchmarkRestoreTarget(subscriptions)
+                vpn?.handleNodeSelectionChanged(to: node, panelHost: subscriptions.activeSubscription?.source.host)
+                self?.handleSelectedNodeChanged(to: node)
+            }
+            .store(in: &appObservers)
+    }
+
+    private func updateBenchmarkRestoreTarget(_ subscriptions: SubscriptionStore) {
+        guard let context = suspendedVPNContext else { return }
+        suspendedVPNContext = SuspendedVPNContext(controller: context.controller,
+                                                 restoreNode: subscriptions.selectedNode,
+                                                 panelHost: subscriptions.activeSubscription?.source.host)
+    }
+
+    private func configureAutoBenchmarkScheduler(
         settingsStore: AppSettingsStore,
         subscriptionStore: SubscriptionStore,
         vpnController: VPNConnectionController
     ) {
         schedulerTask?.cancel()
         schedulerTask = nil
+        if let trigger = autoBenchmarkTrigger, trigger != .manual { cancelCurrentRun() }
 
         let settings = settingsStore.autoBenchmark
-        guard settings.enabled else {
+        guard settings.enabled, !subscriptionStore.supportedNodes.isEmpty else {
             nextScheduledBenchmarkAt = nil
             return
         }
@@ -191,19 +318,21 @@ final class SpeedTestController: ObservableObject {
                     self.nextScheduledBenchmarkAt = nil
                     return
                 }
-                if trigger == .launch {
-                    self.hasRunLaunchBenchmark = true
+                // A due check waits for manual work rather than consuming an entire interval.
+                while self.isRunning || subscriptionStore.isBusy || vpnController.connectionState.isTransitioning {
+                    self.nextScheduledBenchmarkAt = Date().addingTimeInterval(15)
+                    do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
                 }
-
-                // Do not interrupt active manual speed tests or comparisons.
-                if !self.isRunning && !subscriptionStore.supportedNodes.isEmpty {
-                    await self.executeAutoBenchmarkNow(
-                        trigger: trigger,
-                        settings: settingsStore.autoBenchmark,
-                        subscriptionStore: subscriptionStore,
-                        vpnController: vpnController
-                    )
-                }
+                guard !Task.isCancelled, settingsStore.autoBenchmark.enabled,
+                      !subscriptionStore.supportedNodes.isEmpty else { return }
+                if trigger == .launch { self.hasRunLaunchBenchmark = true }
+                self.nextScheduledBenchmarkAt = nil
+                await self.startAutoBenchmark(
+                    trigger: trigger,
+                    settings: settingsStore.autoBenchmark,
+                    subscriptionStore: subscriptionStore,
+                    vpnController: vpnController
+                ).value
             }
         }
     }
@@ -213,38 +342,33 @@ final class SpeedTestController: ObservableObject {
         subscriptionStore: SubscriptionStore,
         vpnController: VPNConnectionController
     ) {
-        guard !subscriptionStore.supportedNodes.isEmpty else { return }
-        cancelCurrentRun(restoreVPNIfNeeded: false)
-
-        let runID = UUID()
-        currentRunID = runID
-        activeTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runAutoBenchmarkCore(
-                runID: runID,
-                trigger: .manual,
-                settings: settings,
-                subscriptionStore: subscriptionStore,
-                vpnController: vpnController
-            )
-        }
+        guard !isRunning, !subscriptionStore.supportedNodes.isEmpty else { return }
+        startAutoBenchmark(trigger: .manual, settings: settings,
+                           subscriptionStore: subscriptionStore, vpnController: vpnController)
     }
 
-    private func executeAutoBenchmarkNow(
+    @discardableResult
+    private func startAutoBenchmark(
         trigger: AutoBenchmarkSummary.Trigger,
         settings: AutoBenchmarkSettings,
         subscriptionStore: SubscriptionStore,
         vpnController: VPNConnectionController
-    ) async {
+    ) -> Task<Void, Never> {
         let runID = UUID()
         currentRunID = runID
-        await runAutoBenchmarkCore(
-            runID: runID,
-            trigger: trigger,
-            settings: settings,
-            subscriptionStore: subscriptionStore,
-            vpnController: vpnController
-        )
+        autoBenchmarkTrigger = trigger
+        isAutoBenchmarkRunning = true
+        let run = Task {
+            await self.runAutoBenchmarkCore(runID: runID, trigger: trigger, settings: settings,
+                                            subscriptionStore: subscriptionStore, vpnController: vpnController)
+            if self.isCurrentRun(runID) {
+                self.autoBenchmarkTrigger = nil
+                self.isAutoBenchmarkRunning = false
+                self.activeTask = nil
+            }
+        }
+        activeTask = run
+        return run
     }
 
     private func runAutoBenchmarkCore(
@@ -255,17 +379,17 @@ final class SpeedTestController: ObservableObject {
         vpnController: VPNConnectionController
     ) async {
         let nodes = subscriptionStore.supportedNodes
-        guard !nodes.isEmpty else { return }
+        guard !nodes.isEmpty, !Task.isCancelled, isCurrentRun(runID) else { return }
 
         let startedAt = Date()
-        isAutoBenchmarkRunning = true
+        let selectedAtStart = subscriptionStore.selectedNodeID
+        let subscriptionAtStart = subscriptionStore.activeSubscription?.source.importedAt
         isComparisonRunning = false
         isProbingAllNodes = false
         autoBenchmarkProgressText = "正在\(trigger.label)（0/\(nodes.count)）…"
 
         defer {
             if isCurrentRun(runID) {
-                isAutoBenchmarkRunning = false
                 autoBenchmarkProgressText = nil
                 if phase == .suspendingVPN || phase == .restoringVPN {
                     phase = .idle
@@ -273,26 +397,34 @@ final class SpeedTestController: ObservableObject {
             }
         }
 
-        let vpnIsActive = vpnController.connectionState.isConnected || vpnController.connectionState == .connecting
-        let canBypassQuietly = canMeasureWithoutSuspendingVPN(nodes: nodes, vpnController: vpnController)
+        func skipRound(_ reason: String) {
+            lastAutoBenchmark = AutoBenchmarkSummary(
+                id: UUID(), startedAt: startedAt, finishedAt: Date(), profile: settings.profile,
+                trigger: trigger, scores: [], bestNodeID: nil, switchedFromTag: nil, switchedToTag: nil,
+                zeroDowntimeBypass: false, note: reason
+            )
+        }
+
+        let initialTunnelState = await vpnController.resolveMeasurementTunnelState()
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
+        guard initialTunnelState != .unavailable else {
+            skipRound("系统 VPN 状态尚未稳定或无法读取，已跳过本轮优选。")
+            return
+        }
+        let vpnIsActive = initialTunnelState == .connected
+        let canBypassQuietly = vpnIsActive
+            ? await canMeasureWithoutSuspendingVPN(nodes: nodes, vpnController: vpnController)
+            : false
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
+        guard vpnController.measurementTunnelState == initialTunnelState else {
+            skipRound("系统 VPN 状态已变化，已跳过本轮优选。")
+            return
+        }
         var didSuspendVPN = false
 
         if vpnIsActive && !canBypassQuietly {
             if trigger != .manual {
-                // Never disrupt a live VPN session on background scheduled runs when bypass isn't guaranteed.
-                lastAutoBenchmark = AutoBenchmarkSummary(
-                    id: UUID(),
-                    startedAt: startedAt,
-                    finishedAt: Date(),
-                    profile: settings.profile,
-                    trigger: trigger,
-                    scores: [],
-                    bestNodeID: nil,
-                    switchedFromTag: nil,
-                    switchedToTag: nil,
-                    zeroDowntimeBypass: false,
-                    note: "当前 VPN 运行中且存在域名节点，为避免打断连接已跳过本轮后台巡检；可点击「立即优选」手动测速。"
-                )
+                skipRound("当前隧道未确认所有候选节点的地址都已从系统路由排除，为保持连接已跳过本轮后台优选。")
                 return
             }
             didSuspendVPN = await suspendVPNIfNeeded(
@@ -302,6 +434,12 @@ final class SpeedTestController: ObservableObject {
                 panelHost: subscriptionStore.activeSubscription?.source.host
             )
             guard isCurrentRun(runID) else { return }
+            guard didSuspendVPN, vpnController.measurementTunnelState == .inactive else {
+                if didSuspendVPN { await restoreSuspendedVPNIfNeeded(runID: runID) }
+                guard isCurrentRun(runID) else { return }
+                skipRound("系统 VPN 未确认已断开，已跳过本轮优选。")
+                return
+            }
         }
 
         guard let probeURL = URL(string: endpoint.probeURL) else {
@@ -334,7 +472,7 @@ final class SpeedTestController: ObservableObject {
 
                 for _ in 0..<settings.profile.probeCount {
                     if Task.isCancelled || !isCurrentRun(runID) { break }
-                    if let ttfb = await client.probeTTFB(url: probeURL, timeout: 5.0) {
+                    if let ttfb = await client.probeTTFB(url: probeURL, timeout: 5.0, expectedPayloadBytes: 0) {
                         probeSamples.append(ttfb)
                     }
                 }
@@ -365,6 +503,7 @@ final class SpeedTestController: ObservableObject {
             let computedScore = NodeScorer.computeScore(
                 latencyMs: medianLatency,
                 downloadMbps: downloadMbps,
+                successfulProbeCount: probeSamples.count,
                 profile: settings.profile
             )
             let entry = NodeBenchmarkScore(
@@ -401,39 +540,39 @@ final class SpeedTestController: ObservableObject {
         let noteText: String
 
         if let best {
-            let shouldSwitch = settings.autoSwitchEnabled && NodeScorer.shouldAutoSwitch(
+            let selectionUnchanged = selectedAtStart == subscriptionStore.selectedNodeID
+            let subscriptionUnchanged = subscriptionAtStart == subscriptionStore.activeSubscription?.source.importedAt
+                && nodes == subscriptionStore.supportedNodes
+            let switchEnabled = appSettings?.autoBenchmark.autoSwitchEnabled ?? settings.autoSwitchEnabled
+            let minImprovement = appSettings?.autoBenchmark.minScoreImprovement ?? settings.minScoreImprovement
+            let shouldSwitch = subscriptionUnchanged && selectionUnchanged && switchEnabled && NodeScorer.shouldAutoSwitch(
                 currentNodeID: subscriptionStore.selectedNodeID,
                 best: best,
                 allScores: sortedScores,
-                minImprovement: settings.minScoreImprovement
+                minImprovement: minImprovement
             )
 
             if shouldSwitch {
-                if didSuspendVPN {
-                    // Restore VPN directly onto the newly chosen best node.
-                    suspendedVPNContext = SuspendedVPNContext(
-                        controller: vpnController,
-                        restoreNode: nodes.first { $0.id == best.id },
-                        panelHost: subscriptionStore.activeSubscription?.source.host
-                    )
-                }
                 subscriptionStore.selectNode(best.id)
                 switchedFrom = previousTag
                 switchedTo = best.nodeTag
-                noteText = "已自动切换至最优节点「\(best.nodeTag)」（\(best.summaryLine)）"
+                noteText = "已选用「\(best.nodeTag)」（\(best.summaryLine)）"
                 logger.info("Auto-benchmark switched to optimal protocol: \(best.protocolKind.displayName, privacy: .public) score=\(best.roundedScore)")
+            } else if !selectionUnchanged || !subscriptionUnchanged {
+                noteText = "测速期间节点选择或订阅已变更，保留最新选择。"
             } else if best.id == subscriptionStore.selectedNodeID {
                 noteText = "当前节点「\(best.nodeTag)」已是本轮最优（\(best.summaryLine)）"
-            } else if settings.autoSwitchEnabled {
-                noteText = "推荐最优「\(best.nodeTag)」（\(best.summaryLine)），与当前节点分差不足 \(Int(settings.minScoreImprovement)) 分，保持当前连接不抖动"
+            } else if switchEnabled {
+                noteText = "推荐最优「\(best.nodeTag)」（\(best.summaryLine)），与当前节点分差不足 \(Int(minImprovement)) 分，保持当前连接不抖动"
             } else {
                 noteText = "本轮推荐最优节点：「\(best.nodeTag)」（\(best.summaryLine)），可在主页一键切换"
             }
         } else {
-            noteText = "本轮未检测到可用节点，请检查服务器或本地网络状态"
+            noteText = "本轮没有节点取得当前档位所需的有效测量结果，保留当前选择。"
         }
 
         if didSuspendVPN {
+            updateBenchmarkRestoreTarget(subscriptionStore)
             await restoreSuspendedVPNIfNeeded(runID: runID)
             guard isCurrentRun(runID) else { return }
         }
@@ -458,21 +597,22 @@ final class SpeedTestController: ObservableObject {
     private func canMeasureWithoutSuspendingVPN(
         nodes: [SubscriptionNode],
         vpnController: VPNConnectionController
-    ) -> Bool {
-        guard vpnController.connectionState.isConnected else { return false }
-        guard let bypassed = vpnController.lastBuiltSummary?.bypassedHosts, !bypassed.isEmpty else {
-            return false
+    ) async -> Bool {
+        let candidates = nodes.filter(\.isSupported)
+        guard !candidates.isEmpty, let hosts = await vpnController.appliedExcludedHostsForMeasurement() else { return false }
+        let exclusions = Set(hosts.compactMap(Self.literalAddressBytes))
+        return candidates.allSatisfy { node in
+            guard let server = node.effectiveDirectServerHost,
+                  let bytes = Self.literalAddressBytes(server) else { return false }
+            return exclusions.contains(bytes)
         }
-        let bypassedSet = Set(bypassed)
-        for node in nodes where node.isSupported {
-            guard let server = node.server?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !server.isEmpty,
-                  SingBoxConfigBuilder.isValidIPOrCIDR(server),
-                  bypassedSet.contains(server) else {
-                return false
-            }
-        }
-        return true
+    }
+
+    private static func literalAddressBytes(_ raw: String) -> Data? {
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        guard !host.contains("%"), !host.contains("/") else { return nil }
+        return IPv4Address(host)?.rawValue ?? IPv6Address(host)?.rawValue
     }
 
     // MARK: - Lightweight Manual Batch Latency Probe
@@ -486,7 +626,7 @@ final class SpeedTestController: ObservableObject {
         let supported = nodes.filter(\.isSupported)
         guard !supported.isEmpty else { return }
 
-        cancelCurrentRun(restoreVPNIfNeeded: false)
+        cancelCurrentRun(restoreVPNIfNeeded: false, clearSuspendedContext: false)
 
         let runID = UUID()
         currentRunID = runID
@@ -524,7 +664,7 @@ final class SpeedTestController: ObservableObject {
         }
 
         let effectiveSites = siteTargets.isEmpty ? SiteTarget.coreThree : siteTargets
-        cancelCurrentRun(restoreVPNIfNeeded: false)
+        cancelCurrentRun(restoreVPNIfNeeded: false, clearSuspendedContext: false)
 
         let runID = UUID()
         currentRunID = runID
@@ -539,6 +679,59 @@ final class SpeedTestController: ObservableObject {
                 node: node,
                 mode: mode,
                 siteTargets: effectiveSites,
+                vpnController: vpnController,
+                panelHost: panelHost
+            )
+        }
+    }
+
+    /// Re-tests a single website against the selected node while preserving existing bandwidth/latency
+    /// and other website measurements already displayed for the same node.
+    func retestSingleSite(
+        _ target: SiteTarget,
+        node: SubscriptionNode?,
+        allEnabledSites: [SiteTarget],
+        vpnController: VPNConnectionController,
+        panelHost: String?
+    ) {
+        guard let node, node.isSupported else {
+            phase = .failed(message: "请先在「订阅管理」导入订阅并选择一个可用节点")
+            return
+        }
+        guard !isRunning else { return }
+
+        let runID = UUID()
+        currentRunID = runID
+        isComparisonRunning = false
+        isViewingPinnedHistoricalReport = false
+        liveDataIsHistorical = false
+
+        let preserveExisting = hasLiveSessionData
+            && activeTestedNodeTag == node.tag
+            && activeTestedProtocol == node.protocolKind
+
+        if !preserveExisting {
+            activeMode = .sitesOnly
+            resetLiveDashboardForNewRun(node: node, siteTargets: allEnabledSites.isEmpty ? [target] : allEnabledSites)
+        } else {
+            updateSiteResult(
+                &liveSiteResults,
+                with: SiteMeasurementResult(
+                    site: target,
+                    targetURL: target.urlString,
+                    plannedAttempts: budget.siteRequestCount,
+                    attempts: []
+                )
+            )
+        }
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            await self.executeSingleSiteRetest(
+                runID: runID,
+                target: target,
+                node: node,
+                preserveExisting: preserveExisting,
                 vpnController: vpnController,
                 panelHost: panelHost
             )
@@ -560,7 +753,7 @@ final class SpeedTestController: ObservableObject {
         }
 
         let effectiveSites = siteTargets.isEmpty ? SiteTarget.coreThree : siteTargets
-        cancelCurrentRun(restoreVPNIfNeeded: false)
+        cancelCurrentRun(restoreVPNIfNeeded: false, clearSuspendedContext: false)
 
         let runID = UUID()
         currentRunID = runID
@@ -584,8 +777,9 @@ final class SpeedTestController: ObservableObject {
         }
     }
 
-    func cancelCurrentRun(restoreVPNIfNeeded: Bool = true) {
-        let wasRunning = isRunning
+    func cancelCurrentRun(restoreVPNIfNeeded: Bool = true, clearSuspendedContext: Bool = true) {
+        let wasForegroundTest = isComparisonRunning
+            || (phase.isRunning && !isAutoBenchmarkRunning && !isProbingAllNodes)
         let cancelRunID = UUID()
         currentRunID = cancelRunID
         activeTask?.cancel()
@@ -594,6 +788,7 @@ final class SpeedTestController: ObservableObject {
         activeCoreSession = nil
         isComparisonRunning = false
         isProbingAllNodes = false
+        autoBenchmarkTrigger = nil
         isAutoBenchmarkRunning = false
         latencyProbeProgressText = nil
         autoBenchmarkProgressText = nil
@@ -613,16 +808,19 @@ final class SpeedTestController: ObservableObject {
                 )
                 guard let self, self.currentRunID == cancelRunID else { return }
                 self.vpnSuspendedNotice = nil
-                self.phase = .cancelled
+                self.phase = wasForegroundTest ? .cancelled : .idle
             }
             return
         }
 
-        if restoreVPNIfNeeded {
+        if restoreVPNIfNeeded || clearSuspendedContext {
+            suspendedVPNContext = nil
             vpnSuspendedNotice = nil
         }
-        if wasRunning {
+        if wasForegroundTest {
             phase = .cancelled
+        } else if phase == .suspendingVPN || phase == .restoringVPN {
+            phase = .idle
         }
     }
 
@@ -638,13 +836,20 @@ final class SpeedTestController: ObservableObject {
     }
 
     func deleteHistoryRecord(id: UUID) {
+        let deletedCurrent = liveDataIsHistorical && lastSingleReport?.id == id
         history.removeAll { $0.id == id }
         historyStore.save(history)
+        if deletedCurrent {
+            clearLiveDashboardReadings()
+        }
     }
 
     func clearHistory() {
         history = []
         historyStore.clear()
+        if liveDataIsHistorical {
+            clearLiveDashboardReadings()
+        }
     }
 
     // MARK: - Single Node Execution
@@ -657,7 +862,10 @@ final class SpeedTestController: ObservableObject {
         vpnController: VPNConnectionController,
         panelHost: String?
     ) async {
-        let canQuietBypass = mode == .sitesOnly && canMeasureWithoutSuspendingVPN(nodes: [node], vpnController: vpnController)
+        _ = await vpnController.resolveMeasurementTunnelState()
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
+        let canQuietBypass = mode == .sitesOnly ? await canMeasureWithoutSuspendingVPN(nodes: [node], vpnController: vpnController) : false
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
         if !canQuietBypass {
             _ = await suspendVPNIfNeeded(
                 runID: runID,
@@ -698,6 +906,127 @@ final class SpeedTestController: ObservableObject {
         }
     }
 
+    private func executeSingleSiteRetest(
+        runID: UUID,
+        target: SiteTarget,
+        node: SubscriptionNode,
+        preserveExisting: Bool,
+        vpnController: VPNConnectionController,
+        panelHost: String?
+    ) async {
+        _ = await vpnController.resolveMeasurementTunnelState()
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
+        let canQuietBypass = await canMeasureWithoutSuspendingVPN(nodes: [node], vpnController: vpnController)
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
+        if !canQuietBypass {
+            _ = await suspendVPNIfNeeded(
+                runID: runID,
+                vpnController: vpnController,
+                restoreNode: node,
+                panelHost: panelHost
+            )
+            guard isCurrentRun(runID) else { return }
+            refreshExternalVPNCheck(ourVPNConnected: false)
+        }
+
+        let core = MeasurementCoreSession()
+        activeCoreSession = core
+        defer {
+            core.stop()
+            if activeCoreSession === core {
+                activeCoreSession = nil
+            }
+        }
+
+        if isCurrentRun(runID) {
+            phase = .preparingCore
+        }
+
+        let listenPort: Int
+        do {
+            listenPort = try await core.start(node: node)
+        } catch {
+            guard isCurrentRun(runID) else { return }
+            await restoreSuspendedVPNIfNeeded(runID: runID)
+            guard isCurrentRun(runID) else { return }
+            phase = .failed(message: error.localizedDescription)
+            return
+        }
+
+        let client = ProxyHTTPMeasureClient(proxyPort: listenPort)
+        var attempts: [SiteAttemptRecord] = []
+        for idx in 1...budget.siteRequestCount {
+            if Task.isCancelled || !isCurrentRun(runID) { break }
+            phase = .testingSites(siteName: target.displayName, completed: idx - 1, total: budget.siteRequestCount)
+            let attempt = await client.measureSiteAttempt(
+                site: target,
+                attemptIndex: idx,
+                budget: budget
+            )
+            attempts.append(attempt)
+            let partial = SiteMeasurementResult(
+                site: target,
+                targetURL: target.urlString,
+                plannedAttempts: budget.siteRequestCount,
+                attempts: attempts
+            )
+            if isCurrentRun(runID) {
+                updateSiteResult(&liveSiteResults, with: partial)
+            }
+        }
+
+        guard isCurrentRun(runID) else { return }
+        await restoreSuspendedVPNIfNeeded(runID: runID)
+        guard isCurrentRun(runID) else { return }
+
+        let now = Date()
+        if preserveExisting, let previous = lastSingleReport {
+            let updated = NodeMeasurementReport(
+                id: UUID(),
+                startedAt: previous.startedAt,
+                finishedAt: now,
+                mode: previous.mode,
+                nodeTag: previous.nodeTag,
+                nodeProtocol: previous.nodeProtocol,
+                nodeEndpointSummary: previous.nodeEndpointSummary,
+                speedEndpointHost: previous.speedEndpointHost,
+                budget: previous.budget,
+                download: previous.download,
+                upload: previous.upload,
+                idleLatency: previous.idleLatency,
+                loadedLatency: previous.loadedLatency,
+                siteResults: liveSiteResults,
+                wasCancelled: Task.isCancelled,
+                failureMessage: previous.failureMessage
+            )
+            lastSingleReport = updated
+        } else {
+            let report = NodeMeasurementReport(
+                id: UUID(),
+                startedAt: now,
+                finishedAt: now,
+                mode: .sitesOnly,
+                nodeTag: node.tag,
+                nodeProtocol: node.protocolKind,
+                nodeEndpointSummary: node.endpointSummary,
+                speedEndpointHost: endpoint.host,
+                budget: budget,
+                download: nil,
+                upload: nil,
+                idleLatency: nil,
+                loadedLatency: nil,
+                siteResults: liveSiteResults,
+                wasCancelled: Task.isCancelled,
+                failureMessage: nil
+            )
+            lastSingleReport = report
+            if !Task.isCancelled {
+                appendHistory(.single(report))
+            }
+        }
+        phase = Task.isCancelled ? .cancelled : .completed
+    }
+
     // MARK: - Protocol Comparison Execution (Strict Serial)
 
     private func executeComparisonRun(
@@ -710,7 +1039,10 @@ final class SpeedTestController: ObservableObject {
         panelHost: String?
     ) async {
         let startedAt = Date()
-        let canQuietBypass = mode == .sitesOnly && canMeasureWithoutSuspendingVPN(nodes: nodes, vpnController: vpnController)
+        _ = await vpnController.resolveMeasurementTunnelState()
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
+        let canQuietBypass = mode == .sitesOnly ? await canMeasureWithoutSuspendingVPN(nodes: nodes, vpnController: vpnController) : false
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
         if !canQuietBypass {
             _ = await suspendVPNIfNeeded(
                 runID: runID,
@@ -790,7 +1122,10 @@ final class SpeedTestController: ObservableObject {
         restoreNode: SubscriptionNode?,
         panelHost: String?
     ) async {
-        let canQuietBypass = canMeasureWithoutSuspendingVPN(nodes: nodes, vpnController: vpnController)
+        _ = await vpnController.resolveMeasurementTunnelState()
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
+        let canQuietBypass = await canMeasureWithoutSuspendingVPN(nodes: nodes, vpnController: vpnController)
+        guard !Task.isCancelled, isCurrentRun(runID) else { return }
         if !canQuietBypass {
             _ = await suspendVPNIfNeeded(
                 runID: runID,
@@ -819,7 +1154,7 @@ final class SpeedTestController: ObservableObject {
             do {
                 let port = try await core.start(node: node)
                 let client = ProxyHTTPMeasureClient(proxyPort: port)
-                if let ttfb = await client.probeTTFB(url: probeURL, timeout: 5.0) {
+                if let ttfb = await client.probeTTFB(url: probeURL, timeout: 5.0, expectedPayloadBytes: 0) {
                     if isCurrentRun(runID) {
                         nodeLatencies[node.id] = .measured(ms: max(1, Int(ttfb.rounded())))
                     }
@@ -915,7 +1250,7 @@ final class SpeedTestController: ObservableObject {
                     if Task.isCancelled || !isCurrentRun(runID) { break }
                     phase = .idleLatency(completed: i - 1, total: budget.idleProbeCount)
                     idleAttempts += 1
-                    if let ttfb = await client.probeTTFB(url: probeURL) {
+                    if let ttfb = await client.probeTTFB(url: probeURL, expectedPayloadBytes: 0) {
                         idleSamples.append(ttfb)
                     }
                     let snapshot = LatencySummary(samplesMs: idleSamples, attemptedCount: idleAttempts)
@@ -1100,7 +1435,9 @@ final class SpeedTestController: ObservableObject {
     }
 
     private func resetLiveDashboardForNewRun(node: SubscriptionNode, siteTargets: [SiteTarget]) {
+        isViewingPinnedHistoricalReport = false
         hasLiveSessionData = true
+        liveDataIsHistorical = false
         activeTestedNodeTag = node.tag
         activeTestedProtocol = node.protocolKind
         liveDownloadMbps = nil
@@ -1120,7 +1457,9 @@ final class SpeedTestController: ObservableObject {
     }
 
     private func clearLiveDashboardReadings() {
+        isViewingPinnedHistoricalReport = false
         hasLiveSessionData = false
+        liveDataIsHistorical = false
         activeTestedNodeTag = nil
         activeTestedProtocol = nil
         liveDownloadMbps = nil
@@ -1130,7 +1469,9 @@ final class SpeedTestController: ObservableObject {
         liveThroughputSamples = []
         liveSiteResults = []
         lastSingleReport = nil
-        phase = .idle
+        if !isRunning {
+            phase = .idle
+        }
     }
 
     private func updateSiteResult(_ list: inout [SiteMeasurementResult], with result: SiteMeasurementResult) {
@@ -1169,7 +1510,7 @@ final class SpeedTestController: ObservableObject {
                 var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                 if inet_ntop(AF_INET, &sin, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
                     let ip = String(cString: buf)
-                    if !ip.hasPrefix("127.") {
+                    if !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), ip != "172.19.0.1" {
                         return true
                     }
                 }

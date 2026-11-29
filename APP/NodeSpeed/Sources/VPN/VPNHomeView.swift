@@ -9,7 +9,7 @@ struct VPNHomeView: View {
     @ObservedObject var speedTestController: SpeedTestController
     let onOpenSubscriptions: () -> Void
     let onOpenSpeedTest: () -> Void
-    let onOpenSettings: () -> Void
+    let onOpenSettings: (SettingsView.SectionTab) -> Void
 
     @State private var showingNodePicker = false
     @State private var copiedShell = false
@@ -604,7 +604,7 @@ struct VPNHomeView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(subscriptionStore.hasSubscription
                              ? "当前订阅未识别到 Darwin sing-box 支持的协议节点。"
-                             : "导入面板的 sing-box 设备订阅后，可在此一键切换全部 11 种可用协议。")
+                             : "导入面板的 sing-box 设备订阅后，可在此一键切换全部 13 种可用协议。")
                             .font(.system(size: 13.5))
                             .foregroundStyle(GlassPalette.secondary)
                         Button(action: onOpenSubscriptions) {
@@ -767,7 +767,7 @@ struct VPNHomeView: View {
                 .buttonStyle(.plain)
                 .disabled(speedTestController.isRunning && !speedTestController.isAutoBenchmarkRunning)
 
-                Button("定时设置", action: onOpenSettings)
+                Button("定时设置") { onOpenSettings(.general) }
                     .buttonStyle(.plain)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(GlassPalette.secondary)
@@ -901,7 +901,7 @@ struct VPNHomeView: View {
                     Label("运行配置摘要", systemImage: "doc.text.magnifyingglass")
                         .font(.system(size: 18, weight: .semibold))
                     Spacer(minLength: 6)
-                    Button("规则与设置", action: onOpenSettings)
+                    Button("规则与设置") { onOpenSettings(.rules) }
                         .buttonStyle(.plain)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(successTextColor)

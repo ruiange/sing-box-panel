@@ -1,33 +1,40 @@
 import SwiftUI
 
 struct ThroughputChart: View {
-    // Evenly spaced samples from the reference artwork, covering 0–10 seconds.
-    private static let previewSpeeds: [CGFloat] = [
-        0.0, 1.6, 3.8, 6.5, 8.5, 9.2, 10.5, 10.9, 11.5, 11.8,
-        12.2, 11.8, 11.5, 12.1, 12.6, 12.4, 11.9, 12.1, 12.5, 12.4,
-        12.6, 12.1, 11.9, 12.0, 12.6, 12.4, 11.7, 11.5, 12.1, 12.5,
-        12.2, 12.0, 12.4, 12.2, 12.0, 12.2, 12.6, 12.4, 12.0, 11.9,
-        12.2, 12.3, 12.1
-    ]
-
     var samples: [ThroughputSample] = []
-    var isPreview: Bool = true
     var isRunning: Bool = false
     var mode: SpeedTestRunMode = .full
+    var phaseHint: String? = nil
+    var hasSelectedNode: Bool = true
 
     var body: some View {
         GlassPanel {
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
+                HStack(spacing: 8) {
                     Text("Mbps")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(GlassPalette.secondary)
                     Spacer(minLength: 4)
-                    if !isPreview && !samples.isEmpty, let peak = samples.map(\.mbps).max() {
-                        Text(String(format: "峰值 %.1f Mbps", peak))
-                            .font(.system(size: 12, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundColor(GlassPalette.secondary)
+                    if !samples.isEmpty, let peak = samples.map(\.mbps).max() {
+                        if let avg = averageMbps {
+                            Text(String(format: "均值 %.1f · 峰值 %.1f Mbps", avg, peak))
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundColor(GlassPalette.secondary)
+                        } else {
+                            Text(String(format: "峰值 %.1f Mbps", peak))
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundColor(GlassPalette.secondary)
+                        }
+                    } else if isRunning {
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("实时采样中")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(GlassPalette.secondary)
+                        }
                     }
                 }
 
@@ -88,14 +95,24 @@ struct ThroughputChart: View {
                         context.stroke(marker, with: .color(.white), lineWidth: 2.5)
                     }
 
-                    if !isPreview && samples.isEmpty {
-                        Text(emptyHintText)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(GlassPalette.secondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.white.opacity(0.52), in: Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.8), lineWidth: 0.8))
+                    if samples.isEmpty {
+                        HStack(spacing: 6) {
+                            if isRunning {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: emptyHintSymbol)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(GlassPalette.secondary)
+                            }
+                            Text(emptyHintText)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(GlassPalette.secondary)
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .background(.white.opacity(0.56), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.84), lineWidth: 0.9))
                     }
                 }
             }
@@ -104,31 +121,47 @@ struct ThroughputChart: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isPreview ? "下载速度示例曲线" : "实时下载速度曲线")
+        .accessibilityLabel("实时下载速度曲线")
         .accessibilityValue(accessibilitySummary)
-        .help(isPreview ? "示例下载曲线，横轴为秒，纵轴为 Mbps" : "实时下载吞吐曲线，横轴为秒，纵轴为 Mbps")
+        .help("实时下载吞吐曲线，横轴为秒，纵轴为 Mbps")
+    }
+
+    private var averageMbps: Double? {
+        guard samples.count >= 2 else { return nil }
+        let sum = samples.reduce(0.0) { $0 + $1.mbps }
+        return sum / Double(samples.count)
+    }
+
+    private var emptyHintSymbol: String {
+        if !hasSelectedNode { return "tray" }
+        if mode == .sitesOnly { return "globe" }
+        return "waveform.path.ecg"
     }
 
     private var emptyHintText: String {
-        if mode == .sitesOnly {
-            return "当前为「只测网站」模式，不进行下载带宽测速"
+        if !hasSelectedNode {
+            return "请先在「订阅管理」导入设备订阅"
         }
-        return isRunning ? "正在等待下载速度采样…" : "本次测速未采集到下载速度样本"
+        if isRunning {
+            if let phaseHint, !phaseHint.isEmpty {
+                return phaseHint
+            }
+            return mode == .sitesOnly ? "正在测试网站响应（跳过带宽测速）…" : "正在等待下载速度采样…"
+        }
+        if mode == .sitesOnly {
+            return "上次为「只测网站」模式，未采集下载带宽曲线"
+        }
+        return "点击左侧「开始测速」，实时绘制真实下载曲线"
     }
 
     private var accessibilitySummary: String {
-        if isPreview {
-            return "十秒内从零升至约十二兆比特每秒"
-        }
         guard let last = samples.last else { return emptyHintText }
         return String(format: "当前 %.1f Mbps，共 %d 个采样点", last.mbps, samples.count)
     }
 
     private func resolvedYScale() -> (max: CGFloat, step: CGFloat) {
-        if isPreview {
-            return (16, 2)
-        }
         let peak = samples.map(\.mbps).max() ?? 0
+        if peak <= 0 { return (100, 25) }
         if peak <= 14 { return (16, 4) }
         if peak <= 36 { return (40, 10) }
         if peak <= 72 { return (80, 20) }
@@ -140,23 +173,11 @@ struct ThroughputChart: View {
     }
 
     private func resolvedMaxElapsed() -> Double {
-        if isPreview {
-            return 10.0
-        }
         let maxSampleTime = samples.map(\.elapsedSeconds).max() ?? 0
         return max(10.0, ceil(maxSampleTime))
     }
 
     private func resolvedPoints(plot: CGRect, yMax: CGFloat, maxElapsed: Double) -> [CGPoint] {
-        if isPreview {
-            let speeds = Self.previewSpeeds
-            return speeds.enumerated().map { index, speed in
-                CGPoint(
-                    x: plot.minX + CGFloat(index) / CGFloat(speeds.count - 1) * plot.width,
-                    y: plot.maxY - min(speed, yMax) / yMax * plot.height
-                )
-            }
-        }
         guard !samples.isEmpty else { return [] }
         var pts: [CGPoint] = [CGPoint(x: plot.minX, y: plot.maxY)]
         for sample in samples {

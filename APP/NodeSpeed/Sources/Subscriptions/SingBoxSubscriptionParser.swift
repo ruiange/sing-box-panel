@@ -347,6 +347,17 @@ enum SingBoxSubscriptionParser {
         case "naive":
             let usesQuic = boolValue(dict["quic"]) == true
             protocolKind = usesQuic ? .naiveHTTP3 : .naiveHTTP2
+            let tlsInsecure = boolValue(tls?["insecure"]) == true
+            let tlsDisableSNI = boolValue(tls?["disable_sni"]) == true
+            let uTLS = tls?["utls"] as? [String: Any]
+            let uTLSEnabled = boolValue(uTLS?["enabled"]) == true
+            if let detourTag {
+                unsupportedDetail = "依赖前置代理「\(detourTag)」，暂未支持"
+            } else if resolvedServer == nil || resolvedPort == nil || !tlsEnabled {
+                unsupportedDetail = "\(protocolKind.displayName) 缺少服务器、端口或 TLS 配置"
+            } else if tlsInsecure || tlsDisableSNI || uTLSEnabled || realityEnabled {
+                unsupportedDetail = "\(protocolKind.displayName) 不支持 insecure、disable_sni、uTLS 或 Reality 参数"
+            }
 
         default:
             protocolKind = .unsupported(rawType: rawType)

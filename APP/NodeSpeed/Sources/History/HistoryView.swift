@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HistoryView: View {
     @ObservedObject var speedTestController: SpeedTestController
+    var onInspectSingleReport: ((NodeMeasurementReport) -> Void)? = nil
 
     @State private var expandedIDs: Set<UUID> = []
     @State private var showingClearAlert = false
@@ -179,6 +180,22 @@ struct HistoryView: View {
                     }
                     .buttonStyle(.plain)
                     .help("复制 Markdown 摘要到剪贴板")
+
+                    if case .single(let report) = record, let onInspectSingleReport {
+                        Button {
+                            onInspectSingleReport(report)
+                        } label: {
+                            Text("在测速页查看")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(successTextColor)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(GlassPalette.green.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(speedTestController.isRunning)
+                        .help("在「节点测速」页查看本次测速曲线与完整网站明细")
+                    }
 
                     Button {
                         expandedIDs.remove(record.id)

@@ -1,39 +1,29 @@
 import SwiftUI
 
 struct SiteResultsView: View {
-    private enum Mode {
-        case preview([SiteRowSample])
-        case live([SiteMeasurementResult])
-    }
-
-    private let mode: Mode
+    private let results: [SiteMeasurementResult]
     private let title: String
     private let embedded: Bool
     private let trailingHeaderContent: AnyView?
+    private let isTestBusy: Bool
+    private let onTestSingleSite: ((SiteTarget) -> Void)?
 
     @State private var expandedSiteIDs: Set<String> = []
-
-    init(
-        sites: [SiteRowSample],
-        title: String = "网站响应",
-        trailingHeader: AnyView? = nil
-    ) {
-        self.mode = .preview(sites)
-        self.title = title
-        self.embedded = false
-        self.trailingHeaderContent = trailingHeader
-    }
 
     init(
         results: [SiteMeasurementResult],
         title: String = "网站响应",
         embedded: Bool = false,
-        trailingHeader: AnyView? = nil
+        trailingHeader: AnyView? = nil,
+        isTestBusy: Bool = false,
+        onTestSingleSite: ((SiteTarget) -> Void)? = nil
     ) {
-        self.mode = .live(results)
+        self.results = results
         self.title = title
         self.embedded = embedded
         self.trailingHeaderContent = trailingHeader
+        self.isTestBusy = isTestBusy
+        self.onTestSingleSite = onTestSingleSite
     }
 
     var body: some View {
@@ -58,11 +48,9 @@ struct SiteResultsView: View {
                         .font(.system(size: 21, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
-                    if case .live(let list) = mode, list.contains(where: { !$0.attempts.isEmpty }) {
-                        Text("点击任意行展开 5 次明细")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(GlassPalette.secondary)
-                    }
+                    Text(headerStatusSummary)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(GlassPalette.secondary)
                     if let trailingHeaderContent {
                         trailingHeaderContent
                     }
@@ -72,14 +60,19 @@ struct SiteResultsView: View {
 
             tableHeader
 
-            switch mode {
-            case .preview(let rows):
-                VStack(spacing: 4) {
-                    ForEach(rows) { row in
-                        previewRow(row)
-                    }
+            if results.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 14))
+                        .foregroundStyle(GlassPalette.secondary)
+                    Text("暂未勾选测速网站，请点击右上角「测速网站」添加常用或自定义 HTTPS 网站。")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(GlassPalette.secondary)
                 }
-            case .live(let results):
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .modifier(TableSurface(minHeight: 46, opacity: 0.28))
+            } else {
                 VStack(spacing: 4) {
                     ForEach(results) { result in
                         liveRowBlock(result)
@@ -89,12 +82,21 @@ struct SiteResultsView: View {
         }
     }
 
+    private var headerStatusSummary: String {
+        let tested = results.filter { !$0.attempts.isEmpty }
+        if tested.isEmpty {
+            return "已选 \(results.count) 个测速网站 · 待测速"
+        }
+        let reachable = tested.filter { $0.homepageSuccessCount > 0 }.count
+        return "已通 \(reachable)/\(tested.count) 站 · 点击任意行展开明细"
+    }
+
     private var tableHeader: some View {
         HStack(spacing: 0) {
-            Text("网站").frame(width: 165, alignment: .leading)
-            Text("首字节").frame(width: 120, alignment: .leading)
-            Text("首页耗时").frame(width: 115, alignment: .leading)
-            Text("成功次数").frame(width: 105, alignment: .leading)
+            Text("网站").frame(width: 175, alignment: .leading)
+            Text("首字节").frame(width: 118, alignment: .leading)
+            Text("首页耗时").frame(width: 112, alignment: .leading)
+            Text("成功次数").frame(width: 100, alignment: .leading)
             Text("状态").frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.system(size: 14, weight: .medium))
@@ -102,99 +104,105 @@ struct SiteResultsView: View {
         .modifier(TableSurface(minHeight: 36, opacity: 0.23))
     }
 
-    private func previewRow(_ row: SiteRowSample) -> some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 9) {
-                SiteMark(site: Self.mapSampleSite(row.site)).frame(width: 23, height: 23)
-                Text(row.site.rawValue)
-            }
-            .frame(width: 165, alignment: .leading)
-            Text(row.firstByte).frame(width: 120, alignment: .leading)
-            Text(row.pageTime).frame(width: 115, alignment: .leading)
-            Text(row.successes).frame(width: 105, alignment: .leading)
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(row.status == .returned ? GlassPalette.green : Color.orange)
-                    .frame(width: 9, height: 9)
-                    .accessibilityHidden(true)
-                Text(row.status.rawValue)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(.system(size: 16, weight: .medium))
-        .monospacedDigit()
-        .modifier(TableSurface(minHeight: 40, opacity: 0.36))
-        .accessibilityElement(children: .combine)
-    }
-
     private func liveRowBlock(_ result: SiteMeasurementResult) -> some View {
         let isExpanded = expandedSiteIDs.contains(result.site.id)
         let canExpand = !result.attempts.isEmpty
 
         return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                guard canExpand else { return }
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    if isExpanded {
-                        expandedSiteIDs.remove(result.site.id)
-                    } else {
-                        expandedSiteIDs.insert(result.site.id)
-                    }
-                }
-            } label: {
-                HStack(spacing: 0) {
-                    HStack(spacing: 9) {
-                        SiteMark(site: result.site).frame(width: 23, height: 23)
-                        Text(result.site.displayName)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .frame(width: 165, alignment: .leading)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(MeasurementMath.formatMs(result.medianFirstByteMs))
-                        if let slowest = result.slowestFirstByteMs,
-                           let median = result.medianFirstByteMs,
-                           result.completedAttempts.count >= 2,
-                           slowest > median + 25 {
-                            Text("最慢 \(MeasurementMath.formatMs(slowest))")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(GlassPalette.secondary)
+            HStack(spacing: 6) {
+                Button {
+                    guard canExpand else { return }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        if isExpanded {
+                            expandedSiteIDs.remove(result.site.id)
+                        } else {
+                            expandedSiteIDs.insert(result.site.id)
                         }
                     }
-                    .frame(width: 120, alignment: .leading)
+                } label: {
+                    HStack(spacing: 0) {
+                        HStack(spacing: 9) {
+                            SiteMark(site: result.site).frame(width: 23, height: 23)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(result.site.displayName)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if let host = URL(string: result.targetURL)?.host {
+                                    Text(host)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(GlassPalette.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                        }
+                        .frame(width: 175, alignment: .leading)
 
-                    Text(MeasurementMath.formatMs(result.medianPageTimeMs))
-                        .frame(width: 115, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(MeasurementMath.formatMs(result.medianFirstByteMs))
+                            if let slowest = result.slowestFirstByteMs,
+                               let median = result.medianFirstByteMs,
+                               result.completedAttempts.count >= 2,
+                               slowest > median + 25 {
+                                Text("最慢 \(MeasurementMath.formatMs(slowest))")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(GlassPalette.secondary)
+                            }
+                        }
+                        .frame(width: 118, alignment: .leading)
 
-                    Text(result.successFractionText)
-                        .frame(width: 105, alignment: .leading)
+                        Text(MeasurementMath.formatMs(result.medianPageTimeMs))
+                            .frame(width: 112, alignment: .leading)
 
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(toneColor(result.statusTone))
-                            .frame(width: 9, height: 9)
-                            .accessibilityHidden(true)
-                        Text(result.statusSummaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        if canExpand {
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(GlassPalette.secondary)
+                        Text(result.attempts.isEmpty ? "0/\(result.plannedAttempts)" : result.successFractionText)
+                            .foregroundStyle(result.attempts.isEmpty ? GlassPalette.secondary : GlassPalette.ink)
+                            .frame(width: 100, alignment: .leading)
+
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(toneColor(result.statusTone))
+                                .frame(width: 9, height: 9)
                                 .accessibilityHidden(true)
+                            Text(result.statusSummaryText)
+                                .foregroundStyle(result.attempts.isEmpty ? GlassPalette.secondary : GlassPalette.ink)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            if canExpand {
+                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(GlassPalette.secondary)
+                                    .accessibilityHidden(true)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.system(size: 15, weight: .medium))
+                    .monospacedDigit()
+                    .contentShape(Rectangle())
                 }
-                .font(.system(size: 15.5, weight: .medium))
-                .monospacedDigit()
-                .modifier(TableSurface(minHeight: 42, opacity: isExpanded ? 0.50 : 0.36))
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help(canExpand ? "点击展开或收起 \(result.site.displayName) 的每次请求明细" : "\(result.site.displayName) · \(result.targetURL)")
+
+                if let onTestSingleSite {
+                    Button {
+                        onTestSingleSite(result.site)
+                    } label: {
+                        Image(systemName: result.attempts.isEmpty ? "play.fill" : "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(GlassPalette.secondary)
+                            .frame(width: 26, height: 26)
+                            .background(.white.opacity(0.45), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.72), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isTestBusy)
+                    .opacity(isTestBusy ? 0.45 : 1)
+                    .help("单独测试 \(result.site.displayName)（5 次 HTTPS 探测）")
+                    .accessibilityLabel("单独测试 \(result.site.displayName)")
+                }
             }
-            .buttonStyle(.plain)
-            .help(canExpand ? "点击展开或收起 \(result.site.displayName) 的每次请求明细" : "\(result.site.displayName) · \(result.statusSummaryText)")
+            .modifier(TableSurface(minHeight: 44, opacity: isExpanded ? 0.50 : 0.36))
 
             if isExpanded && canExpand {
                 attemptsDetailPanel(result)
@@ -303,14 +311,6 @@ struct SiteResultsView: View {
         if cls.isWarning { return .orange }
         if cls == .cancelled { return GlassPalette.secondary }
         return .red
-    }
-
-    private static func mapSampleSite(_ site: SiteRowSample.Site) -> SiteTarget {
-        switch site {
-        case .google: return .google
-        case .chatGPT: return .chatGPT
-        case .claude: return .claude
-        }
     }
 }
 

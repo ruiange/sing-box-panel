@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
-    private enum SectionTab: String, CaseIterable, Identifiable {
+    enum SectionTab: String, CaseIterable, Identifiable {
         case rules = "分流规则"
         case general = "通用与代理"
         case diagnostics = "运行日志与诊断"
@@ -24,7 +24,7 @@ struct SettingsView: View {
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var speedTestController: SpeedTestController
 
-    @State private var selectedTab: SectionTab = .rules
+    @Binding var selectedTab: SectionTab
     @State private var showingSitePicker = false
 
     // Custom rule input
@@ -812,9 +812,9 @@ struct SettingsView: View {
 
                         ForEach(Array(summary.scores.prefix(6).enumerated()), id: \.element.id) { idx, item in
                             HStack(spacing: 10) {
-                                Text(item.reachable ? "#\(idx + 1)" : "—")
+                                Text(item.hasValidScore ? "#\(idx + 1)" : "—")
                                     .font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundStyle(idx == 0 && item.reachable ? successTextColor : GlassPalette.secondary)
+                                    .foregroundStyle(idx == 0 && item.hasValidScore ? successTextColor : GlassPalette.secondary)
                                     .frame(width: 28, alignment: .leading)
 
                                 Text(item.nodeTag)
@@ -829,7 +829,11 @@ struct SettingsView: View {
 
                                 Text(item.summaryLine)
                                     .font(.system(size: 12.5, design: .monospaced))
-                                    .foregroundStyle(item.reachable ? GlassPalette.ink : errorTextColor)
+                                    .foregroundStyle(
+                                        item.hasValidScore
+                                            ? GlassPalette.ink
+                                            : (item.reachable ? warningTextColor : errorTextColor)
+                                    )
                                     .frame(maxWidth: .infinity, alignment: .leading)
 
                                 let isCurrent = subscriptionStore.selectedNodeID == item.id
