@@ -23,6 +23,7 @@ struct SettingsView: View {
     @ObservedObject var telemetry: TunnelTelemetryMonitor
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var speedTestController: SpeedTestController
+    @ObservedObject var updateController: AppUpdateController
 
     @Binding var selectedTab: SectionTab
     @State private var showingSitePicker = false
@@ -159,6 +160,11 @@ struct SettingsView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(.white.opacity(0.6), in: Capsule())
+                        }
+                        if tab == .general, updateController.hasAvailableUpdate {
+                            Circle()
+                                .fill(GlassPalette.green)
+                                .frame(width: 7, height: 7)
                         }
                         if tab == .diagnostics, !telemetry.recentLogs.isEmpty {
                             Text("\(telemetry.recentLogs.count)")
@@ -483,6 +489,8 @@ struct SettingsView: View {
 
     private var generalTabContent: some View {
         VStack(alignment: .leading, spacing: 16) {
+            appUpdateSettingsCard
+
             autoBenchmarkSettingsCard
 
             // Local Mixed Proxy Card
@@ -684,6 +692,255 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+    }
+
+    private var appUpdateSettingsCard: some View {
+        GlassPanel {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    Label("软件版本与在线更新", systemImage: "arrow.down.app")
+                        .font(.system(size: 18, weight: .semibold))
+
+                    Text(updateController.currentVersionDisplay)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(GlassPalette.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.white.opacity(0.55), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.84), lineWidth: 0.9))
+
+                    Text("Apple Silicon · arm64")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(GlassPalette.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(.white.opacity(0.38), in: Capsule())
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        updateController.openDownloadCenterInBrowser()
+                    } label: {
+                        Label("软件中心", systemImage: "safari")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(GlassPalette.secondary)
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(.white.opacity(0.45), in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.8), lineWidth: 0.9))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        updateController.checkForUpdates(userInitiated: true)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if case .checking = updateController.state {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            Text(updateController.state == .checking ? "检查中…" : "检查更新")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(.white.opacity(0.64), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.88), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(updateController.state.isBusy)
+                }
+
+                Text("通过 download.ruiange.work 获取 macOS Apple Silicon (darwin/aarch64) 公开 DMG 更新包，下载后自动校验文件大小与 SHA-256 摘要。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(GlassPalette.secondary)
+
+                updateStateContent
+            }
+            .padding(18)
+        }
+    }
+
+    @ViewBuilder
+    private var updateStateContent: some View {
+        switch updateController.state {
+        case .idle:
+            EmptyView()
+
+        case .checking:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在查询软件中心最新已发布版本…")
+                    .font(.system(size: 13))
+                    .foregroundStyle(GlassPalette.secondary)
+            }
+
+        case .upToDate(let checkedAt, let latestVersion, let latestBuild):
+            let buildSuffix = latestBuild.map { " (Build \($0))" } ?? ""
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(successTextColor)
+                Text("当前已是最新版本（软件中心最新：v\(latestVersion)\(buildSuffix) · 检查于 \(SubscriptionDateFormat.string(from: checkedAt))）")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(successTextColor)
+            }
+
+        case .noPublishedPackage(let checkedAt):
+            HStack(spacing: 8) {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(GlassPalette.secondary)
+                Text("软件中心暂未发布适用于当前平台（darwin/aarch64 DMG）的公开版本（检查于 \(SubscriptionDateFormat.string(from: checkedAt))）。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(GlassPalette.secondary)
+            }
+
+        case .updateAvailable(let release, let asset, _):
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(successTextColor)
+                    let buildText = release.buildNumber.map { " (Build \($0))" } ?? ""
+                    Text("发现新版本 v\(release.normalizedVersion)\(buildText) · \(TrafficFormat.bytes(asset.size))")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(successTextColor)
+                    Spacer(minLength: 8)
+                    Button {
+                        updateController.downloadUpdate(release: release, asset: asset)
+                    } label: {
+                        Label("下载并校验 DMG", systemImage: "arrow.down.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(GlassPalette.ink)
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                            .background(
+                                Capsule().fill(LinearGradient(
+                                    colors: [Color(red: 0.95, green: 1, blue: 0.30), Color(red: 0.26, green: 0.87, blue: 0.19)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing
+                                ))
+                            )
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.86), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(release.notes.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(GlassPalette.ink)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.white.opacity(0.42), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+            .padding(12)
+            .background(GlassPalette.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(GlassPalette.green.opacity(0.28), lineWidth: 1))
+
+        case .downloading(let release, _, let received, let total):
+            let fraction = total > 0 ? min(max(Double(received) / Double(total), 0), 1) : 0
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("正在下载 v\(release.normalizedVersion) · \(TrafficFormat.bytes(received)) / \(TrafficFormat.bytes(total))")
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                    Spacer()
+                    Button("取消") {
+                        updateController.cancelDownload()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(errorTextColor)
+                }
+                ProgressView(value: fraction)
+                    .tint(GlassPalette.green)
+            }
+            .padding(12)
+            .background(.white.opacity(0.42), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+        case .verifying(let release, _):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在校验 v\(release.normalizedVersion) 安装包大小与 SHA-256 摘要…")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(GlassPalette.secondary)
+            }
+
+        case .readyToInstall(let release, let asset, let dmgURL):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(successTextColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("v\(release.normalizedVersion) 已下载并通过 SHA-256 校验")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(successTextColor)
+                        Text("SHA-256: \(asset.normalizedSHA256.prefix(16))… · \(TrafficFormat.bytes(asset.size))")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(GlassPalette.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Button("在访达中显示") {
+                        updateController.revealDownloadedDMG(dmgURL)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(.white.opacity(0.60), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.84)))
+
+                    Button {
+                        updateController.openDownloadedDMG(dmgURL)
+                    } label: {
+                        Label("打开安装包", systemImage: "externaldrive.badge.checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(GlassPalette.ink)
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                            .background(
+                                Capsule().fill(LinearGradient(
+                                    colors: [Color(red: 0.95, green: 1, blue: 0.30), Color(red: 0.26, green: 0.87, blue: 0.19)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing
+                                ))
+                            )
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.86), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text("打开 DMG 后将「趣多多」拖入 Applications 替换旧版即可完成升级。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(GlassPalette.secondary)
+            }
+            .padding(12)
+            .background(GlassPalette.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(GlassPalette.green.opacity(0.28), lineWidth: 1))
+
+        case .failed(let message, let retryRelease, let retryAsset):
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(errorTextColor)
+                Text(message)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(errorTextColor)
+                Spacer(minLength: 8)
+                if let retryRelease, let retryAsset {
+                    Button("重试下载") {
+                        updateController.downloadUpdate(release: retryRelease, asset: retryAsset)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(.white.opacity(0.65), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.86)))
+                }
+            }
+            .padding(10)
+            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 

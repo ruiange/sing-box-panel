@@ -58,7 +58,10 @@ if [[ -f "$source_zip" ]]; then
     core_src="$stage/src/${core_module}@${core_version}"
 else
     printf '通过 go mod download 获取 sing-box %s…\n' "$core_version"
-    "$go_bin" mod download "${core_module}@${core_version}"
+    (
+        cd -- "$stage"
+        "$go_bin" mod download "${core_module}@${core_version}"
+    )
     modcache=$("$go_bin" env GOMODCACHE)
     cp -R "${modcache}/${core_module}@${core_version}" "$stage/sing-box"
     chmod -R u+w "$stage/sing-box"

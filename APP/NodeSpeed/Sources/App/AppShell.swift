@@ -26,8 +26,9 @@ struct AppShell: View {
     @ObservedObject var vpnController: VPNConnectionController
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var speedTestController: SpeedTestController
+    @ObservedObject var updateController: AppUpdateController
     @Binding var selection: AppPage
-    @State private var settingsTab: SettingsView.SectionTab = .rules
+    @Binding var settingsTab: SettingsView.SectionTab
 
     var body: some View {
         ZStack {
@@ -85,9 +86,9 @@ struct AppShell: View {
                                 telemetry: vpnController.telemetry,
                                 settingsStore: settingsStore,
                                 speedTestController: speedTestController,
+                                updateController: updateController,
                                 selectedTab: $settingsTab
                             )
-                            .onDisappear { settingsTab = .rules }
                         case .subscriptions:
                             SubscriptionsView(
                                 store: subscriptionStore,
@@ -121,6 +122,7 @@ struct AppShell: View {
             speedTestController.refreshExternalVPNCheck(
                 ourVPNConnected: vpnController.connectionState.isConnected
             )
+            updateController.checkOnLaunchIfNeeded()
         }
         .onChange(of: subscriptionStore.activeSubscription?.source.lastSyncedAt) { _ in
             vpnController.refreshConfigPreview(
@@ -241,6 +243,10 @@ struct AppShell: View {
             if vpnController.hasPendingSettingsReload {
                 Circle()
                     .fill(Color.orange)
+                    .frame(width: 8, height: 8)
+            } else if updateController.hasAvailableUpdate {
+                Circle()
+                    .fill(GlassPalette.green)
                     .frame(width: 8, height: 8)
             }
         case .subscriptions:

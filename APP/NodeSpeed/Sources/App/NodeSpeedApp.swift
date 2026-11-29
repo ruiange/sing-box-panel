@@ -19,6 +19,7 @@ private final class AppRuntime: ObservableObject {
     let vpnController: VPNConnectionController
     let settingsStore: AppSettingsStore
     let speedTestController: SpeedTestController
+    let updateController: AppUpdateController
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -27,11 +28,13 @@ private final class AppRuntime: ObservableObject {
         let vpn = VPNConnectionController()
         let settings = AppSettingsStore()
         let measurements = SpeedTestController()
+        let updater = AppUpdateController()
 
         self.subscriptionStore = subscriptions
         self.vpnController = vpn
         self.settingsStore = settings
         self.speedTestController = measurements
+        self.updateController = updater
 
         vpn.updateSubscriptionNodeBypassHosts(subscriptions.supportedNodes)
         vpn.updateRuntimeOptions(
@@ -70,6 +73,9 @@ private final class AppRuntime: ObservableObject {
         measurements.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        updater.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 }
 
@@ -78,11 +84,13 @@ struct NodeSpeedApp: App {
     @NSApplicationDelegateAdaptor(NodeSpeedAppDelegate.self) private var appDelegate
     @StateObject private var runtime = AppRuntime()
     @State private var selectedPage: AppPage = .vpn
+    @State private var selectedSettingsTab: SettingsView.SectionTab = .rules
 
     private var subscriptionStore: SubscriptionStore { runtime.subscriptionStore }
     private var vpnController: VPNConnectionController { runtime.vpnController }
     private var settingsStore: AppSettingsStore { runtime.settingsStore }
     private var speedTestController: SpeedTestController { runtime.speedTestController }
+    private var updateController: AppUpdateController { runtime.updateController }
 
     var body: some Scene {
         Window("趣多多", id: "main") {
@@ -91,7 +99,9 @@ struct NodeSpeedApp: App {
                 vpnController: vpnController,
                 settingsStore: settingsStore,
                 speedTestController: speedTestController,
-                selection: $selectedPage
+                updateController: updateController,
+                selection: $selectedPage,
+                settingsTab: $selectedSettingsTab
             )
             .frame(minWidth: 1060, minHeight: 710)
             .preferredColorScheme(.light)
@@ -119,6 +129,13 @@ struct NodeSpeedApp: App {
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!subscriptionStore.hasSubscription || subscriptionStore.isBusy)
+
+                Button("检查软件更新…") {
+                    selectedSettingsTab = .general
+                    selectedPage = .settings
+                    updateController.checkForUpdates(userInitiated: true)
+                }
+                .disabled(updateController.state.isBusy)
 
                 if settingsStore.options.localProxyEnabled {
                     Button("复制终端代理命令") {
@@ -152,8 +169,14 @@ struct NodeSpeedApp: App {
                 telemetry: vpnController.telemetry,
                 settingsStore: settingsStore,
                 speedTestController: speedTestController,
+                updateController: updateController,
                 onSelectPage: { page in
                     selectedPage = page
+                },
+                onOpenUpdates: {
+                    selectedSettingsTab = .general
+                    selectedPage = .settings
+                    updateController.checkForUpdates(userInitiated: true)
                 }
             )
         }
@@ -180,7 +203,9 @@ private struct VPNMenuBarContent: View {
     @ObservedObject var telemetry: TunnelTelemetryMonitor
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var speedTestController: SpeedTestController
+    @ObservedObject var updateController: AppUpdateController
     let onSelectPage: (AppPage) -> Void
+    let onOpenUpdates: () -> Void
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -275,6 +300,15 @@ private struct VPNMenuBarContent: View {
 
         Button("规则与诊断日志") {
             onSelectPage(.settings)
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+
+        Button(
+            updateController.state.availableRelease.map { "发现新版本 v\($0.normalizedVersion)…" }
+                ?? "检查软件更新…"
+        ) {
+            onOpenUpdates()
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
         }
