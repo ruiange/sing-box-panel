@@ -312,6 +312,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    if: github.ref != 'refs/tags/v0.1.13'
     needs: [build, test-upgrade]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
