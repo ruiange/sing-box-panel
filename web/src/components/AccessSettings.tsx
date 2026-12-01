@@ -67,7 +67,7 @@ export default function AccessSettings({ onExpired }: { onExpired: () => void })
       >
         {loading ? <Spin size="small" aria-label="正在读取域名与证书配置" /> : settings ? (
           <Flex vertical gap="small">
-            <Typography.Text type="secondary">为网页后台配置独立的 HTTPS 访问地址。</Typography.Text>
+            <Typography.Text type="secondary">为网页后台配置独立的 HTTPS 访问地址，启用后订阅链接与节点地址也会使用该域名。</Typography.Text>
             <Descriptions size="small" column={1}>
               <Descriptions.Item label="HTTPS 入口">
                 {settings.httpsUrl ? accessLink(settings.httpsUrl) : <Typography.Text type="secondary">未设置</Typography.Text>}

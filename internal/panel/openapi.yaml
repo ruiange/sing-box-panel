@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 趣多多流量冠军
-  version: 0.1.0
+  version: 0.1.14
   description: 服务器状态、单节点设备、订阅、流量统计与面板设置。管理接口的 code 为 0 时表示成功，错误时使用 HTTP 状态码且 data 为 null。
 security:
   - session: []
@@ -90,7 +90,7 @@ paths:
         default: { $ref: '#/components/responses/Error' }
     put:
       summary: 更新后台域名与证书设置
-      description: 网页设置适用于公网 IP + HTTP 直连部署。自动签发使用 TLS-ALPN-01；提交手动证书与私钥需要 HTTPS。原 HTTP 入口和 IP 订阅链接仍可使用。
+      description: 网页设置适用于公网 IP + HTTP 直连部署。自动签发使用 TLS-ALPN-01；提交手动证书与私钥需要 HTTPS。启用后订阅链接与订阅内的节点地址会同步使用该域名；关闭后恢复原 IP。原 HTTP 入口和 IP 订阅链接仍可使用。
       requestBody:
         required: true
         content:

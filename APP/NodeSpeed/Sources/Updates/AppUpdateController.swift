@@ -329,7 +329,7 @@ final class AppUpdateController: ObservableObject {
     ) {
         let shortVersion = (bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.currentVersion = (shortVersion?.isEmpty == false) ? shortVersion! : "0.1.12"
+        self.currentVersion = (shortVersion?.isEmpty == false) ? shortVersion! : "0.1.14"
         if let rawBuild = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
            let parsed = Int(rawBuild.trimmingCharacters(in: .whitespacesAndNewlines)),
            parsed > 0 {

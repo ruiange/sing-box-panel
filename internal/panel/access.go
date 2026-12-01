@@ -320,6 +320,16 @@ func (s *Service) publicURL() string {
 	return s.cfg.PublicURL
 }
 
+func (s *Service) subscriptionEndpoint() Endpoint {
+	endpoint := s.cfg.Endpoint
+	if s.access != nil {
+		if site := s.access.active.Load(); site != nil && net.ParseIP(endpoint.Host) != nil {
+			endpoint.Host = site.domain
+		}
+	}
+	return endpoint
+}
+
 func (s *Service) accessStatus(r *http.Request) accessStatus {
 	status := accessStatus{Available: s.access != nil, Mode: "off"}
 	if s.access == nil {

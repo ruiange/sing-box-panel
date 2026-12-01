@@ -55,23 +55,24 @@ func (s *Service) subscription(w http.ResponseWriter, r *http.Request) {
 	if (format == "" || format == "v2ray") && strings.Contains(strings.ToLower(r.UserAgent()), "shadowrocket") {
 		format = "shadowrocket"
 	}
+	endpoint := s.subscriptionEndpoint()
 	switch format {
 	case "", "v2ray", "shadowrocket":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		var links []string
 		if format == "shadowrocket" {
-			links = s.cfg.Endpoint.shadowrocketLinks(device)
+			links = endpoint.shadowrocketLinks(device)
 		} else {
-			links = s.cfg.Endpoint.v2rayLinks(device)
+			links = endpoint.v2rayLinks(device)
 		}
 		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n") + "\n"))))
 	case "clash":
 		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 		// JSON is valid YAML 1.2. Encoding it here escapes user-defined node names.
-		writeSubscriptionJSON(w, s.cfg.Endpoint.clashConfig(device))
+		writeSubscriptionJSON(w, endpoint.clashConfig(device))
 	case "sing-box":
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		writeSubscriptionJSON(w, s.cfg.Endpoint.singBoxConfig(device))
+		writeSubscriptionJSON(w, endpoint.singBoxConfig(device))
 	default:
 		http.NotFound(w, r)
 	}
@@ -407,7 +408,7 @@ func (e Endpoint) singBoxConfig(device store.Device) map[string]any {
 		"outbounds": outbounds,
 		"route":     clientConfig{"final": final},
 	}
-	if p != nil {
+	if p != nil || net.ParseIP(e.Host) == nil {
 		result["dns"] = clientConfig{"servers": []clientConfig{{"type": "local", "tag": "system"}}, "final": "system"}
 		result["route"].(clientConfig)["default_domain_resolver"] = "system"
 	}

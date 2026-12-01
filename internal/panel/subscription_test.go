@@ -4,12 +4,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ruiange/sing-box-panel/internal/node"
 	"github.com/ruiange/sing-box-panel/internal/store"
@@ -92,5 +97,163 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 	singBox := endpoint.singBoxConfig(device)["outbounds"].([]clientConfig)
 	if len(singBox) != 15 || len(singBox[len(singBox)-1]["outbounds"].([]string)) != 13 {
 		t.Fatal("sing-box did not expose exactly 13 selectable nodes")
+	}
+}
+
+func TestSubscriptionUsesActiveHTTPSDomainForIPNode(t *testing.T) {
+	const (
+		ipHost = "198.51.100.4"
+		domain = "panel.example.com"
+	)
+	db, err := store.Open(filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	token, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := store.Device{
+		ID:                "device-domain",
+		Name:              "测试设备",
+		Enabled:           true,
+		UUID:              "840b0ebd-4ea7-4e1e-90d3-b40e45510fb2",
+		SubscriptionToken: token,
+		CreatedAt:         time.Now().UTC(),
+	}
+	if err := db.CreateDevice(t.Context(), device); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles := node.NewProfiles(8443)
+	profiles.TLSName = "panel-node.invalid"
+	profiles.TLSCertificatePEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("test TLS leaf")}))
+	profiles.TLSPin = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	profiles.SSBaseKey = "abcdefghijklmnopqrstuv=="
+	profiles.ShadowSSBaseKey = "abcdefghijklmnopqrstuv=="
+
+	service := NewService(db, &liveTestNode{}, Config{
+		PublicURL: "http://" + ipHost + ":9443",
+		Password:  "test-password",
+		Endpoint: Endpoint{
+			Host:       ipHost,
+			Port:       8443,
+			ServerName: "www.example.com",
+			PublicKey:  base64.RawURLEncoding.EncodeToString([]byte("test-reality-public-key-32-bytes")),
+			ShortID:    "0123456789abcdef",
+			Profiles:   &profiles,
+		},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	service.access = &domainAccess{}
+	service.access.active.Store(&domainSite{mode: "auto", domain: domain})
+	handler := service.Handler()
+
+	fetch := func(format string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://"+domain+"/sub/"+token+"/"+format, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("/sub/{token}/%s returned HTTP %d", format, w.Code)
+		}
+		return w.Body.String()
+	}
+
+	// sing-box: every outbound with a server field must use the configured domain.
+	var sbDoc struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(fetch("sing-box")), &sbDoc); err != nil {
+		t.Fatal(err)
+	}
+	serverCount := 0
+	for _, outbound := range sbDoc.Outbounds {
+		if server, ok := outbound["server"].(string); ok {
+			serverCount++
+			if server != domain {
+				t.Errorf("sing-box outbound %v server = %q, want %q", outbound["tag"], server, domain)
+			}
+		}
+	}
+	if serverCount != 13 {
+		t.Fatalf("sing-box outbound server count = %d, want 13", serverCount)
+	}
+	if service.cfg.Endpoint.Host != ipHost {
+		t.Fatalf("base Endpoint.Host was mutated to %q", service.cfg.Endpoint.Host)
+	}
+
+	// clash: every proxy must use the configured domain.
+	var clashDoc struct {
+		Proxies []map[string]any `json:"proxies"`
+	}
+	if err := json.Unmarshal([]byte(fetch("clash")), &clashDoc); err != nil {
+		t.Fatal(err)
+	}
+	for _, proxy := range clashDoc.Proxies {
+		if proxy["server"] != domain {
+			t.Errorf("clash proxy %v server = %v, want %q", proxy["name"], proxy["server"], domain)
+		}
+	}
+
+	// v2ray and shadowrocket: decoded payloads must reference the domain, not the fallback IP.
+	for _, format := range []string{"v2ray", "shadowrocket"} {
+		decoded, err := base64.StdEncoding.DecodeString(fetch(format))
+		if err != nil {
+			t.Fatalf("%s base64 decode: %v", format, err)
+		}
+		text := string(decoded)
+		if !strings.Contains(text, domain) || strings.Contains(text, ipHost) {
+			t.Errorf("%s subscription did not replace IP %q with domain %q", format, ipHost, domain)
+		}
+	}
+
+	// Disabling HTTPS reverts subscription nodes back to the IP host.
+	service.access.active.Store(nil)
+	var reverted struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(fetch("sing-box")), &reverted); err != nil {
+		t.Fatal(err)
+	}
+	for _, outbound := range reverted.Outbounds {
+		if server, ok := outbound["server"].(string); ok && server != ipHost {
+			t.Errorf("reverted sing-box outbound %v server = %q, want %q", outbound["tag"], server, ipHost)
+		}
+	}
+
+	// An explicit non-IP PANEL_NODE_HOST is preserved even when web HTTPS domain is active.
+	service.cfg.Endpoint.Host = "node.example.com"
+	service.access.active.Store(&domainSite{mode: "auto", domain: domain})
+	if got := service.subscriptionEndpoint().Host; got != "node.example.com" {
+		t.Fatalf("explicit domain PANEL_NODE_HOST was overridden to %q", got)
+	}
+}
+
+func TestSingleProtocolSingBoxConfigIncludesDNSForDomainHost(t *testing.T) {
+	device := store.Device{ID: "device-a", UUID: "840b0ebd-4ea7-4e1e-90d3-b40e45510fb2", Name: "设备"}
+	base := Endpoint{
+		Port:       8443,
+		ServerName: "www.example.com",
+		PublicKey:  base64.RawURLEncoding.EncodeToString([]byte("test-reality-public-key-32-bytes")),
+		ShortID:    "0123456789abcdef",
+	}
+
+	domainEndpoint := base
+	domainEndpoint.Host = "panel.example.com"
+	domainConfig := domainEndpoint.singBoxConfig(device)
+	if domainConfig["dns"] == nil {
+		t.Fatal("single-protocol domain sing-box config missing dns resolver")
+	}
+	route := domainConfig["route"].(clientConfig)
+	if route["default_domain_resolver"] != "system" {
+		t.Fatalf("single-protocol domain default_domain_resolver = %v, want system", route["default_domain_resolver"])
+	}
+
+	ipEndpoint := base
+	ipEndpoint.Host = "198.51.100.4"
+	ipConfig := ipEndpoint.singBoxConfig(device)
+	if ipConfig["dns"] != nil {
+		t.Fatal("single-protocol IP sing-box config unexpectedly added dns")
 	}
 }
