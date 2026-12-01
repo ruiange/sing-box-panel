@@ -233,15 +233,17 @@ fi
 
 inspect_release_state() {
     local status_json="$1"
-    python3 - "$RELEASE_VERSION" "$TARGET_PLATFORM" "$TARGET_ARCH" "$BUNDLE_TYPE" "$ARTIFACT_KIND" "$VISIBILITY" "$DMG_SIZE" "$DMG_SHA256" <<'PY' <<<"$status_json"
+    python3 - "$RELEASE_VERSION" "$TARGET_PLATFORM" "$TARGET_ARCH" "$BUNDLE_TYPE" "$ARTIFACT_KIND" "$VISIBILITY" "$DMG_SIZE" "$DMG_SHA256" 3<<<"$status_json" <<'PY'
 import json
+import os
 import sys
 
 version, target, arch, bundle_type, artifact_kind, visibility, size_str, sha256 = sys.argv[1:9]
 expected_size = int(size_str)
 expected_sha = sha256.lower()
 
-payload = json.load(sys.stdin)
+with os.fdopen(3, encoding="utf-8") as status_stream:
+    payload = json.load(status_stream)
 data = payload.get("data")
 if isinstance(data, dict):
     releases = data.get("releases") or data.get("items") or []
