@@ -1,6 +1,6 @@
 # 趣多多 · macOS VPN 与测速客户端开发交接
 
-**当前定位（2026-12-01 · 与仓库当前 tag `v0.1.14` 对齐）**：「趣多多」macOS **VPN 代理 + 定时智能优选 + 节点测速 + 协议对比 + 分流规则与实时诊断** 一体客户端。采用苹果官方 `NEPacketTunnelProvider`（Network Extension）全机透明代理架构，支持 **规则分流 / 全局代理 / 自定义分流规则** 与 **全部 13 种面板协议（含基于 Cronet 编译的 Naive HTTP/2 与 Naive HTTP/3）**，内置实时隧道遥测与日志、定时后台测速与最优节点自动切换、8 大常用测速网站（及自定义 HTTPS 网站）、基于隔离 `Libbox` 环回代理的真实测速、多协议串行对比及本地历史记录。
+**当前定位（2026-12-02 · 与仓库当前 tag `v0.1.15` 对齐）**：「趣多多」macOS **VPN 代理 + 定时智能优选 + 节点测速 + 协议对比 + 分流规则与实时诊断** 一体客户端。采用苹果官方 `NEPacketTunnelProvider`（Network Extension）全机透明代理架构，支持 **规则分流 / 全局代理 / 自定义分流规则** 与 **全部 13 种面板协议（含基于 Cronet 编译的 Naive HTTP/2 与 Naive HTTP/3）**，内置实时隧道遥测与日志、定时后台测速与最优节点自动切换、8 大常用测速网站（及自定义 HTTPS 网站）、基于隔离 `Libbox` 环回代理的真实测速、多协议串行对比及本地历史记录。
 
 ## 功能总览（阶段 1–5 均已实现）
 
@@ -35,7 +35,7 @@
 | VPN 主页、配置生成器、连接控制器与实时遥测 | [VPNHomeView.swift](NodeSpeed/Sources/VPN/VPNHomeView.swift) · [VPNModels.swift](NodeSpeed/Sources/VPN/VPNModels.swift) · [SingBoxConfigBuilder.swift](NodeSpeed/Sources/VPN/SingBoxConfigBuilder.swift) · [VPNConnectionController.swift](NodeSpeed/Sources/VPN/VPNConnectionController.swift) · [TunnelTelemetryMonitor.swift](NodeSpeed/Sources/VPN/TunnelTelemetryMonitor.swift) |
 | 规则与设置（自定义规则、本地代理、DNS、规则集缓存、诊断日志） | [AppSettingsStore.swift](NodeSpeed/Sources/Settings/AppSettingsStore.swift) · [SettingsView.swift](NodeSpeed/Sources/Settings/SettingsView.swift) |
 | 软件中心在线更新（SemVer + 构建号对比、DMG 下载与 SHA-256 校验） | [AppUpdateController.swift](NodeSpeed/Sources/Updates/AppUpdateController.swift) |
-| Xcode Cloud 构建与软件中心发布脚本 | [ci_post_clone.sh](ci_scripts/ci_post_clone.sh) · [ci_post_xcodebuild.sh](ci_scripts/ci_post_xcodebuild.sh) · [publish-software-center.sh](Scripts/publish-software-center.sh) · [app_download.py](Scripts/app_download.py) |
+| Xcode Cloud 构建、精美 DMG 视觉引导与软件中心发布脚本 | [ci_post_clone.sh](ci_scripts/ci_post_clone.sh) · [ci_post_xcodebuild.sh](ci_scripts/ci_post_xcodebuild.sh) · [build-dmg.sh](Scripts/build-dmg.sh) · [render-dmg-background.swift](Scripts/render-dmg-background.swift) · [generate-dmg-dsstore.py](Scripts/generate-dmg-dsstore.py) · [publish-software-center.sh](Scripts/publish-software-center.sh) · [app_download.py](Scripts/app_download.py) |
 | Network Extension 隧道扩展与共享容器 | [PacketTunnelProvider.swift](PacketTunnel/Sources/PacketTunnelProvider.swift) · [TunnelPlatformInterface.swift](PacketTunnel/Sources/TunnelPlatformInterface.swift) · [SharedTunnelContainer.swift](Shared/SharedTunnelContainer.swift) |
 | 主 App Libbox 启动器与独立测速环回会话 | [MainAppLibboxBootstrap.swift](NodeSpeed/Sources/Core/MainAppLibboxBootstrap.swift) · [MeasurementCoreSession.swift](NodeSpeed/Sources/Core/MeasurementCoreSession.swift) |
 | 测速模型、代理 HTTP 客户端、控制器、历史存储与报告导出 | [MeasurementModels.swift](NodeSpeed/Sources/Measurements/MeasurementModels.swift) · [ProxyHTTPMeasureClient.swift](NodeSpeed/Sources/Measurements/ProxyHTTPMeasureClient.swift) · [SpeedTestController.swift](NodeSpeed/Sources/Measurements/SpeedTestController.swift) · [MeasurementHistoryStore.swift](NodeSpeed/Sources/Measurements/MeasurementHistoryStore.swift) · [MeasurementReportExporter.swift](NodeSpeed/Sources/Measurements/MeasurementReportExporter.swift) |
@@ -48,7 +48,7 @@
 - **触发方式**：在 Xcode Cloud 为 `APP/NodeSpeed.xcodeproj`（Scheme `NodeSpeed`，架构锁定 `arm64`）配置按 `v*` Git Tag 触发的 **Archive - macOS** 工作流，并勾选 **Developer ID / 公证（Notarize - macOS）**。
 - **云端钩子**：
   - `APP/ci_scripts/ci_post_clone.sh`：自动准备 Go `>= 1.25.5` 并构建 `APP/Frameworks/Libbox.xcframework`（`macos/arm64`，含 `with_naive_outbound`），按 `CI_TAG` 与 `CI_BUILD_NUMBER` 同步两个 Target 的云端构建版本号。
-  - `APP/ci_scripts/ci_post_xcodebuild.sh`：在 Tag 触发的 `archive` 成功后，读取 `$CI_DEVELOPER_ID_SIGNED_APP_PATH` 打包为 `Quduoduo-<version>-arm64.dmg`（可选按秘密变量执行 `notarytool` + `stapler`），调用 `APP/Scripts/publish-software-center.sh` 幂等完成 `quduoduo`（趣多多）项目登记、草稿创建、上传 `darwin/aarch64/dmg` 并自动 `publish` 至 `https://download.ruiange.work`。
+  - `APP/ci_scripts/ci_post_xcodebuild.sh`：在 Tag 触发的 `archive` 成功后，读取 `$CI_DEVELOPER_ID_SIGNED_APP_PATH`，经由 `APP/Scripts/build-dmg.sh`（无头渲染 Retina 玻璃风拖拽背景图、生成 `.DS_Store` 窗口布局与 `.VolumeIcon.icns` 自定义卷图标，零 Finder GUI / 第三方依赖）打包为 `Quduoduo-<version>-arm64.dmg`（可选按秘密变量执行 `notarytool` + `stapler`），再调用 `APP/Scripts/publish-software-center.sh` 幂等完成 `quduoduo`（趣多多）项目登记、草稿创建、上传 `darwin/aarch64/dmg` 并自动 `publish` 至 `https://download.ruiange.work`（设 `DMG_PLAIN=1` 可回退纯 DMG）。
 - **必需密钥（在 Xcode Cloud 环境变量中设为 Secret）**：`UPDATE_UPLOAD_TOKEN`。如需脚本直接对 DMG 做公证装订，可额外配置 `ASC_KEY_ID` + `ASC_ISSUER_ID` + `ASC_KEY_P8_BASE64`（或 `NOTARY_APPLE_ID` + `NOTARY_PASSWORD` + `NOTARY_TEAM_ID`）。
 - **客户端在线更新**：通过 `https://download.ruiange.work/api/v1/desktop-updates/quduoduo/darwin/aarch64?channel=stable&bundle_type=dmg` 检查更新，支持下载 DMG 后校验字节大小与 SHA-256 摘要再挂载安装。
 

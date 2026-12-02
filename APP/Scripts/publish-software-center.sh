@@ -14,6 +14,8 @@ set -euo pipefail
 #   RELEASE_CHANNEL        stable | beta | alpha (default: stable)
 #   AUTO_PUBLISH           1 to publish after upload, 0 to keep draft (default: 1)
 #   DMG_VOLUME_NAME        Volume title shown when mounting DMG (default: 趣多多)
+#   DMG_PLAIN              1 to skip visual installer layout and build a plain DMG (default: 0)
+#   DMG_BACKGROUND_PATH    Override custom DMG background .tiff/.png path (optional)
 #   NOTARY_APPLE_ID + NOTARY_PASSWORD + NOTARY_TEAM_ID
 #     OR ASC_KEY_ID + ASC_ISSUER_ID + ASC_KEY_P8_BASE64
 #                          Optional notarization credentials for the packaged DMG
@@ -146,12 +148,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-DMG_STAGING="${WORK_DIR}/staging"
-mkdir -p -- "$DMG_STAGING"
-# Preserve symlinks, permissions, extended attributes, and code signature.
-ditto "$APP_PATH" "${DMG_STAGING}/$(basename -- "$APP_PATH")"
-ln -s /Applications "${DMG_STAGING}/Applications"
-
 if [[ -n "$OUTPUT_DIR" ]]; then
     mkdir -p -- "$OUTPUT_DIR"
     DMG_PATH="${OUTPUT_DIR}/Quduoduo-${RELEASE_VERSION}-arm64.dmg"
@@ -160,13 +156,23 @@ else
 fi
 rm -f -- "$DMG_PATH"
 
-log "正在生成 DMG：${DMG_PATH}"
-hdiutil create \
-    -volname "$DMG_VOLUME_NAME" \
-    -srcfolder "$DMG_STAGING" \
-    -ov \
-    -format UDZO \
-    "$DMG_PATH" >/dev/null
+BUILD_DMG_SCRIPT="${SCRIPT_DIR}/build-dmg.sh"
+[[ -r "$BUILD_DMG_SCRIPT" ]] || fail "找不到 DMG 打包脚本：$BUILD_DMG_SCRIPT"
+
+DMG_BUILD_ARGS=(
+    --app "$APP_PATH"
+    --output "$DMG_PATH"
+    --volume-name "$DMG_VOLUME_NAME"
+)
+if [[ "${DMG_PLAIN:-0}" == "1" ]]; then
+    DMG_BUILD_ARGS+=(--plain)
+fi
+if [[ -n "${DMG_BACKGROUND_PATH:-}" ]]; then
+    DMG_BUILD_ARGS+=(--background "$DMG_BACKGROUND_PATH")
+fi
+
+log "正在生成带安装视觉引导的 DMG：${DMG_PATH}"
+bash "$BUILD_DMG_SCRIPT" "${DMG_BUILD_ARGS[@]}"
 
 [[ -f "$DMG_PATH" && -s "$DMG_PATH" ]] || fail "DMG 生成失败或文件为空：$DMG_PATH"
 
