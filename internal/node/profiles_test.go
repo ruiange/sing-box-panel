@@ -51,6 +51,9 @@ func TestMultiProtocolWithoutDevices(t *testing.T) {
 	p.Hysteria2, p.TUIC, p.ShadowTLS, p.Shadowsocks = reserve(), reserve(), reserve(), reserve()
 	p.Trojan, p.VMessWS, p.VLESSWSTLS, p.H2Reality = reserve(), reserve(), reserve(), reserve()
 	p.GRPCReality, p.AnyTLS, p.NaiveHTTP2, p.NaiveHTTP3 = reserve(), reserve(), reserve(), reserve()
+	p.WireGuard, p.VLESSTLS, p.TrojanWSTLS, p.TrojanGRPCTLS = reserve(), reserve(), reserve(), reserve()
+	p.VLESSHTTPUpgradeTLS, p.Hysteria, p.HTTPSProxy = reserve(), reserve(), reserve()
+	p.SnellV5, p.SnellV6 = reserve(), reserve()
 	p.TLSName = "example.net"
 	p.TLSCertificatePath, p.TLSKeyPath = testCertificate(t, dir, p.TLSName)
 	p.SSBaseKey = base64.StdEncoding.EncodeToString([]byte("public-test-key!"))
@@ -75,19 +78,36 @@ func TestMultiProtocolWithoutDevices(t *testing.T) {
 			Type     string
 			Tag      string
 			Password string
+			PSK      string
 			Users    []map[string]string
+		}
+		Endpoints []struct {
+			Type  string
+			Tag   string
+			Peers []map[string]any
 		}
 	}
 	if err := json.Unmarshal(data, &document); err != nil {
 		t.Fatal(err)
 	}
-	if len(document.Inbounds) != 14 {
-		t.Fatalf("wanted 13 public inbounds and 1 ShadowTLS detour, got %d", len(document.Inbounds))
+	if len(document.Inbounds) != 22 {
+		t.Fatalf("wanted 21 public inbounds and 1 ShadowTLS detour, got %d", len(document.Inbounds))
+	}
+	if len(document.Endpoints) != 1 || document.Endpoints[0].Type != "wireguard" || len(document.Endpoints[0].Peers) != 0 {
+		t.Fatalf("wanted 1 empty wireguard endpoint, got %+v", document.Endpoints)
 	}
 	for _, inbound := range document.Inbounds {
 		switch inbound.Type {
-		case "naive", "shadowtls", "shadowsocks":
+		case "naive", "shadowtls", "shadowsocks", "http":
 			if len(inbound.Users) != 1 || inbound.Users[0]["password"] == "" || inbound.Users[0]["password"] == inbound.Password {
+				t.Fatalf("%s has no separate safe empty-user credential", inbound.Tag)
+			}
+		case "hysteria":
+			if len(inbound.Users) != 1 || inbound.Users[0]["auth_str"] == "" {
+				t.Fatalf("%s has no safe empty-user credential", inbound.Tag)
+			}
+		case "snell":
+			if len(inbound.Users) != 1 || inbound.Users[0]["userkey"] == "" || inbound.Users[0]["userkey"] == inbound.PSK {
 				t.Fatalf("%s has no separate safe empty-user credential", inbound.Tag)
 			}
 		}
@@ -121,7 +141,12 @@ func TestMultiProtocolWithoutDevices(t *testing.T) {
 	if len(statsSnapshot.Counters) != 0 {
 		t.Fatal("new empty node returned real device counters")
 	}
-	for _, port := range []int{basePort, p.ShadowTLS, p.Shadowsocks, p.Trojan, p.VMessWS, p.VLESSWSTLS, p.H2Reality, p.GRPCReality, p.AnyTLS, p.NaiveHTTP2} {
+	for _, port := range []int{
+		basePort, p.ShadowTLS, p.Shadowsocks, p.Trojan, p.VMessWS, p.VLESSWSTLS,
+		p.H2Reality, p.GRPCReality, p.AnyTLS, p.NaiveHTTP2,
+		p.VLESSTLS, p.TrojanWSTLS, p.TrojanGRPCTLS, p.VLESSHTTPUpgradeTLS,
+		p.HTTPSProxy, p.SnellV5, p.SnellV6,
+	} {
 		connection, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), time.Second)
 		if err != nil {
 			t.Errorf("TCP port %d: %v", port, err)
@@ -129,7 +154,7 @@ func TestMultiProtocolWithoutDevices(t *testing.T) {
 		}
 		connection.Close()
 	}
-	for _, port := range []int{p.Hysteria2, p.TUIC, p.Shadowsocks, p.NaiveHTTP3} {
+	for _, port := range []int{p.Hysteria2, p.TUIC, p.Shadowsocks, p.NaiveHTTP3, p.Hysteria, p.WireGuard} {
 		listener, err := net.ListenPacket("udp", "127.0.0.1:"+strconv.Itoa(port))
 		if err == nil {
 			listener.Close()

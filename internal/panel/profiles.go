@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ruiange/sing-box-panel/internal/node"
@@ -32,14 +33,26 @@ func (cfg *Config) configureProfiles(realityKey string) error {
 		return nil
 	}
 	base := cfg.Node.ListenPort
-	if base < 1024 || base > 65535-12 {
-		return fmt.Errorf("多协议模式的起始端口必须介于 1024 和 65523")
+	maxBase := 65535 - node.ProtocolPortSpan
+	if base < 1024 || base > maxBase {
+		return fmt.Errorf("多协议模式的起始端口必须介于 1024 和 %d", maxBase)
 	}
 	_, webPort, _ := net.SplitHostPort(cfg.Listen)
 	_, statsPort, _ := net.SplitHostPort(cfg.Node.StatsAddress)
 	for _, port := range []string{webPort, statsPort} {
-		if number, err := strconv.Atoi(port); err == nil && number >= base && number <= base+12 {
-			return fmt.Errorf("多协议节点端口 %d 至 %d 与面板或统计端口冲突", base, base+12)
+		if number, err := strconv.Atoi(port); err == nil && number >= base && number <= base+node.ProtocolPortSpan {
+			return fmt.Errorf("多协议节点端口 %d 至 %d 与面板或统计端口冲突", base, base+node.ProtocolPortSpan)
+		}
+	}
+	if statsNumber, err := strconv.Atoi(statsPort); err == nil {
+		for offset := 1; offset <= node.AuxiliaryStatsPortSpan; offset++ {
+			auxPort := statsNumber + offset
+			if auxPort > 65535 || (auxPort >= base && auxPort <= base+node.ProtocolPortSpan) {
+				return fmt.Errorf("辅助协议服务统计端口 %d 无效或与节点端口冲突", auxPort)
+			}
+			if webNumber, err := strconv.Atoi(webPort); err == nil && auxPort == webNumber {
+				return fmt.Errorf("辅助协议服务统计端口 %d 与面板监听端口冲突", auxPort)
+			}
 		}
 	}
 	certificateName := cfg.Endpoint.Host
@@ -68,9 +81,98 @@ func (cfg *Config) configureProfiles(realityKey string) error {
 	}
 	profiles.SSBaseKey = sharedSSKey(realityKey, "shadowsocks")
 	profiles.ShadowSSBaseKey = sharedSSKey(realityKey, "shadowtls-shadowsocks")
+	profiles.SnellV5PSK = node.DeriveSharedSecret(realityKey, "snell-v5-psk")
+	profiles.SnellV6PSK = node.DeriveSharedSecret(realityKey, "snell-v6-psk")
+	wgPriv, wgPub, err := node.DeriveX25519KeyPair(realityKey, "wireguard-server")
+	if err != nil {
+		return fmt.Errorf("初始化 WireGuard 密钥: %w", err)
+	}
+	profiles.WireGuardPrivateKey = wgPriv
+	profiles.WireGuardPublicKey = wgPub
+
+	ovpnPKI, err := ensureOpenVPNPKI(certDir, certificateName, cfg.Endpoint.Host)
+	if err != nil {
+		return fmt.Errorf("初始化 OpenVPN 证书与密钥: %w", err)
+	}
+	profiles.OpenVPNCACertPath = ovpnPKI.CACertPath
+	profiles.OpenVPNCACertPEM = ovpnPKI.CACertPEM
+	profiles.OpenVPNServerCertPath = ovpnPKI.ServerCertPath
+	profiles.OpenVPNServerKeyPath = ovpnPKI.ServerKeyPath
+	profiles.OpenVPNTLSCryptKeyPath = ovpnPKI.TLSCryptPath
+	profiles.OpenVPNTLSCryptKey = ovpnPKI.TLSCryptKey
+
+	auxServices, err := configureAuxiliaryServices(cfg.Node, &profiles)
+	if err != nil {
+		return err
+	}
+	cfg.Node.Auxiliary = auxServices
 	cfg.Node.Profiles = &profiles
 	cfg.Endpoint.Profiles = &profiles
 	return nil
+}
+
+func configureAuxiliaryServices(nodeCfg *node.Config, profiles *node.Profiles) ([]node.AuxiliaryService, error) {
+	statsHost, statsPortStr, err := net.SplitHostPort(nodeCfg.StatsAddress)
+	if err != nil {
+		return nil, fmt.Errorf("解析统计服务地址失败: %w", err)
+	}
+	statsPort, err := strconv.Atoi(statsPortStr)
+	if err != nil {
+		return nil, fmt.Errorf("解析统计服务端口失败: %w", err)
+	}
+	binDir := filepath.Dir(nodeCfg.BinaryPath)
+	cfgDir := filepath.Dir(nodeCfg.ConfigPath)
+	forceAll := env("PANEL_AUXILIARY_SERVICES", "") == "all"
+
+	if profiles.EnabledServices == nil {
+		profiles.EnabledServices = make(map[node.ServiceID]bool)
+	}
+	services := make([]node.AuxiliaryService, 0, len(node.AllAuxiliaryServices))
+	for _, svcID := range node.AllAuxiliaryServices {
+		upper := strings.ToUpper(string(svcID))
+		binEnv := env("PANEL_"+upper+"_BIN", "")
+		cfgEnv := env("PANEL_"+upper+"_CONFIG", "")
+		statsEnv := env("PANEL_"+upper+"_STATS_ADDR", "")
+		reloadEnv := env("PANEL_"+upper+"_RELOAD_COMMAND", "")
+
+		defaultBin := filepath.Join(binDir, "sing-box-panel-"+string(svcID))
+		binaryPath := binEnv
+		if binaryPath == "" {
+			if forceAll {
+				binaryPath = defaultBin
+			} else if info, statErr := os.Stat(defaultBin); statErr == nil && !info.IsDir() {
+				binaryPath = defaultBin
+			}
+		}
+		if binaryPath == "" {
+			continue
+		}
+		configPath := cfgEnv
+		if configPath == "" {
+			if svcID == node.ServiceTrustTunnel {
+				configPath = filepath.Join(cfgDir, "trusttunnel")
+			} else {
+				configPath = filepath.Join(cfgDir, string(svcID)+".json")
+			}
+		}
+		statsAddr := statsEnv
+		if statsAddr == "" {
+			statsAddr = net.JoinHostPort(statsHost, strconv.Itoa(statsPort+node.AuxiliaryStatsOffset(svcID)))
+		}
+		var reloadCmd []string
+		if reloadEnv != "" {
+			reloadCmd = strings.Fields(reloadEnv)
+		}
+		profiles.EnabledServices[svcID] = true
+		services = append(services, node.AuxiliaryService{
+			ID:            svcID,
+			BinaryPath:    binaryPath,
+			ConfigPath:    configPath,
+			StatsAddress:  statsAddr,
+			ReloadCommand: reloadCmd,
+		})
+	}
+	return services, nil
 }
 
 func sharedSSKey(secret, label string) string {

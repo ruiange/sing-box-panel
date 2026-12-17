@@ -22,8 +22,15 @@ enum SingBoxConfigBuilder {
             throw VPNConfigBuildError.invalidOutboundJSON
         }
 
-        var outbounds: [[String: Any]] = [primaryOutbound]
+        var outbounds: [[String: Any]] = []
+        var endpoints: [[String: Any]] = []
         var includesDetour = false
+
+        if node.isEndpoint {
+            endpoints.append(primaryOutbound)
+        } else {
+            outbounds.append(primaryOutbound)
+        }
 
         if let detourTag = node.detourTag {
             guard let detourData = node.detourOutboundJSON,
@@ -227,7 +234,7 @@ enum SingBoxConfigBuilder {
             routeConfig["rule_set"] = ruleSets
         }
 
-        let rootConfig: [String: Any] = [
+        var rootConfig: [String: Any] = [
             "log": [
                 "level": options.logLevel.rawValue,
                 "timestamp": true
@@ -242,6 +249,9 @@ enum SingBoxConfigBuilder {
                 ]
             ]
         ]
+        if !endpoints.isEmpty {
+            rootConfig["endpoints"] = endpoints
+        }
 
         let data: Data
         do {
@@ -299,7 +309,13 @@ enum SingBoxConfigBuilder {
             throw VPNConfigBuildError.invalidOutboundJSON
         }
 
-        var outbounds: [[String: Any]] = [primaryOutbound]
+        var outbounds: [[String: Any]] = []
+        var endpoints: [[String: Any]] = []
+        if node.isEndpoint {
+            endpoints.append(primaryOutbound)
+        } else {
+            outbounds.append(primaryOutbound)
+        }
         if let detourTag = node.detourTag {
             guard let detourData = node.detourOutboundJSON,
                   let detourOutbound = try decodeJSONObject(detourData) else {
@@ -312,7 +328,7 @@ enum SingBoxConfigBuilder {
             "tag": "direct"
         ])
 
-        let config: [String: Any] = [
+        var config: [String: Any] = [
             "log": [
                 "level": "error",
                 "timestamp": false
@@ -340,6 +356,9 @@ enum SingBoxConfigBuilder {
                 "default_domain_resolver": "dns-local"
             ]
         ]
+        if !endpoints.isEmpty {
+            config["endpoints"] = endpoints
+        }
 
         let data: Data
         do {

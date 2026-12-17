@@ -93,14 +93,33 @@ done
 [[ -x /usr/bin/systemctl && -x /usr/bin/pkcheck && -d /etc/polkit-1/rules.d ]] ||
     die '需要 systemd 和支持 JavaScript 规则的 polkit（Debian 12 或 Ubuntu 24.04 可安装 polkitd）。'
 
+aux_services=(xray openvpn mieru juicity trusttunnel masque)
 stage=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for item in bin/sing-box-panel bin/sing-box-panel-core web/index.html \
-    deploy/sing-box-panel.service deploy/sing-box-panel-node.service \
-    deploy/49-sing-box-panel.rules deploy/check-node-restart.sh deploy/dsb.sh; do
+required_items=(
+    bin/sing-box-panel
+    bin/sing-box-panel-core
+    web/index.html
+    deploy/sing-box-panel.service
+    deploy/sing-box-panel-node.service
+    deploy/49-sing-box-panel.rules
+    deploy/check-node-restart.sh
+    deploy/dsb.sh
+)
+if [[ $multiprotocol == true ]]; then
+    for svc in "${aux_services[@]}"; do
+        required_items+=("bin/sing-box-panel-${svc}" "deploy/sing-box-panel-${svc}.service")
+    done
+fi
+for item in "${required_items[@]}"; do
     [[ -f $stage/$item && ! -L $stage/$item ]] || die "安装包缺少 ${item}。"
 done
 [[ -x $stage/bin/sing-box-panel && -x $stage/bin/sing-box-panel-core && -d $stage/web/assets ]] ||
     die '安装包不完整，或解压时丢失了可执行权限。'
+if [[ $multiprotocol == true ]]; then
+    for svc in "${aux_services[@]}"; do
+        [[ -x $stage/bin/sing-box-panel-$svc ]] || die "安装包中的 sing-box-panel-${svc} 缺少可执行权限。"
+    done
+fi
 if [[ -n $(find "$stage/web" ! -type d ! -type f -print -quit) ]]; then
     die '网页目录中包含符号链接或特殊文件。'
 fi
@@ -130,16 +149,25 @@ fi
 
 node_tcp_ports=("$node_port")
 node_udp_ports=()
+stats_ports=(10085)
 if [[ $multiprotocol == true ]]; then
-    (( node_port <= 65523 )) || die '多协议模式的节点起始端口不能大于 65523。'
-    for reserved_port in "$web_port" 10085; do
-        if (( reserved_port >= node_port && reserved_port <= node_port + 12 )); then
+    (( node_port <= 65508 )) || die '多协议模式的节点起始端口不能大于 65508。'
+    stats_ports=(10085 10086 10087 10088 10089 10090 10091)
+    for reserved_port in "${stats_ports[@]}"; do
+        (( web_port != reserved_port )) || die "网页端口不能使用统计端口 ${reserved_port}。"
+    done
+    for reserved_port in "$web_port" "${stats_ports[@]}"; do
+        if (( reserved_port >= node_port && reserved_port <= node_port + 27 )); then
             die "节点端口范围与端口 ${reserved_port} 冲突。"
         fi
     done
-    for offset in 3 4 5 6 7 8 9 10 11; do node_tcp_ports+=("$((node_port + offset))"); done
-    for offset in 1 2 4 12; do node_udp_ports+=("$((node_port + offset))"); done
-    printf '  后台地址 %s，节点端口范围 %s–%s。\n' "$public_url" "$node_port" "$((node_port + 12))" >&2
+    for offset in 3 4 5 6 7 8 9 10 11 14 15 16 17 19 20 21 22 23 24 26 27; do
+        node_tcp_ports+=("$((node_port + offset))")
+    done
+    for offset in 1 2 4 12 13 18 22 24 25 26 27; do
+        node_udp_ports+=("$((node_port + offset))")
+    done
+    printf '  后台地址 %s，节点端口范围 %s–%s（共 28 个节点）。\n' "$public_url" "$node_port" "$((node_port + 27))" >&2
 else
     printf '  后台地址 %s，节点端口 %s。\n' "$public_url" "$node_port" >&2
 fi
@@ -152,14 +180,27 @@ web_dir=/opt/sing-box-panel/web
 panel_unit=/etc/systemd/system/sing-box-panel.service
 node_unit=/etc/systemd/system/sing-box-panel-node.service
 polkit_rule=/etc/polkit-1/rules.d/49-sing-box-panel.rules
-for target in /usr/local/bin/sing-box-panel /usr/local/bin/sing-box-panel-core /usr/local/bin/dsb \
-    "$env_dir" "$state_dir" /opt/sing-box-panel "$panel_unit" "$node_unit" "$polkit_rule" \
-    /etc/sudoers.d/sing-box-panel; do
+existing_targets=(
+    /usr/local/bin/sing-box-panel
+    /usr/local/bin/sing-box-panel-core
+    /usr/local/bin/dsb
+    "$env_dir"
+    "$state_dir"
+    /opt/sing-box-panel
+    "$panel_unit"
+    "$node_unit"
+    "$polkit_rule"
+    /etc/sudoers.d/sing-box-panel
+)
+for svc in "${aux_services[@]}"; do
+    existing_targets+=("/usr/local/bin/sing-box-panel-${svc}" "/etc/systemd/system/sing-box-panel-${svc}.service")
+done
+for target in "${existing_targets[@]}"; do
     if [[ -e $target || -L $target ]]; then
         die "发现已有文件 ${target}。这是首次安装脚本，已有配置和数据请保留。"
     fi
 done
-for port in "${public_ports[@]}" 10085; do
+for port in "${public_ports[@]}" "${stats_ports[@]}"; do
     if [[ -n $(ss -H -lnt "sport = :$port") ]]; then
         die "TCP $port 已被占用，请先检查 ss -ltnp。"
     fi
@@ -176,8 +217,8 @@ core_version=$("$stage/bin/sing-box-panel-core" version) ||
 [[ $core_version == *with_v2ray_api* && $core_version == *with_utls* ]] ||
     die '核心缺少 Reality 或流量统计功能。'
 if [[ $multiprotocol == true ]]; then
-    [[ $core_version == *with_quic* && $core_version == *with_grpc* ]] ||
-        die '多协议模式需要包含 QUIC 和 gRPC 的核心。'
+    [[ $core_version == *with_quic* && $core_version == *with_grpc* && $core_version == *with_gvisor* && $core_version == *with_wireguard* ]] ||
+        die '多协议模式需要包含 QUIC、gRPC、gVisor 和 WireGuard 的核心。'
 fi
 keypair=$("$stage/bin/sing-box-panel-core" generate reality-keypair)
 private_key=$(awk '/^PrivateKey:/ { print $2 }' <<< "$keypair")
@@ -228,6 +269,11 @@ if [[ ! -d /usr/local/bin ]]; then
     install -d -m 0755 -o root -g root /usr/local/bin
 fi
 install -m 0755 -o root -g root "$stage/bin/sing-box-panel" "$stage/bin/sing-box-panel-core" /usr/local/bin/
+if [[ $multiprotocol == true ]]; then
+    for svc in "${aux_services[@]}"; do
+        install -m 0755 -o root -g root "$stage/bin/sing-box-panel-${svc}" "/usr/local/bin/sing-box-panel-${svc}"
+    done
+fi
 install -m 0755 -o root -g root "$stage/deploy/dsb.sh" /usr/local/bin/dsb
 find "$stage/web" -type d -print0 | while IFS= read -r -d '' path; do
     install -d -m 0755 -o root -g root "$web_dir${path#$stage/web}"
@@ -240,18 +286,29 @@ install -m 0600 -o root -g root "$env_tmp" "$env_dir/panel.env"
 install_step 6 '注册 systemd 服务'
 install -m 0644 -o root -g root "$stage/deploy/sing-box-panel.service" "$panel_unit"
 install -m 0644 -o root -g root "$stage/deploy/sing-box-panel-node.service" "$node_unit"
+if [[ $multiprotocol == true ]]; then
+    for svc in "${aux_services[@]}"; do
+        install -m 0644 -o root -g root "$stage/deploy/sing-box-panel-${svc}.service" "/etc/systemd/system/sing-box-panel-${svc}.service"
+    done
+fi
 
 if [[ $https_mode != http ]]; then
     printf '%s\n' '面板将自动申请 HTTPS 证书。Let’s Encrypt 服务条款：https://letsencrypt.org/repository/' >&2
 fi
 
 ready() {
-    local port
+    local port svc
     waiting_for='面板 systemd 服务'
     systemctl is-active --quiet sing-box-panel.service || return 1
     waiting_for='节点 systemd 服务'
     systemctl is-active --quiet sing-box-panel-node.service || return 1
-    for port in "$web_port" "${node_tcp_ports[@]}" 10085; do
+    if [[ $multiprotocol == true ]]; then
+        for svc in "${aux_services[@]}"; do
+            waiting_for="辅助节点 sing-box-panel-${svc}.service"
+            systemctl is-active --quiet "sing-box-panel-${svc}.service" || return 1
+        done
+    fi
+    for port in "$web_port" "${node_tcp_ports[@]}" "${stats_ports[@]}"; do
         waiting_for="TCP $port 监听"
         [[ -n $(ss -H -lnt "sport = :$port") ]] || return 1
     done
@@ -275,7 +332,7 @@ systemctl daemon-reload
 systemctl enable --now sing-box-panel.service
 
 install_step 8 '检查服务状态和端口监听'
-for (( attempt = 0; attempt < 45; attempt++ )); do
+for (( attempt = 0; attempt < 60; attempt++ )); do
     if ready; then
         printf '\n面板已启动：%s\n管理员密码：%s\n' "$public_url" "$password"
         printf '%s\n' '输入 dsb 打开管理菜单。'
@@ -290,10 +347,10 @@ for (( attempt = 0; attempt < 45; attempt++ )); do
         fi
         exit 0
     fi
-    if (( attempt == 14 || attempt == 29 )); then
+    if (( attempt == 14 || attempt == 29 || attempt == 44 )); then
         printf '  正在等待%s，已完成 %d 次检查…\n' "$waiting_for" "$((attempt + 1))" >&2
     fi
     sleep 1
 done
 printf '%s\n' "查阅管理员密码：sudo sed -n 's/^PANEL_ADMIN_PASSWORD=//p' $env_dir/panel.env" >&2
-die "服务尚未就绪，最后未通过的检查为${waiting_for}。安装配置已保存。请运行 journalctl -u sing-box-panel -u sing-box-panel-node -u polkit -n 60 查看日志。"
+die "服务尚未就绪，最后未通过的检查为${waiting_for}。安装配置已保存。请运行 journalctl -u sing-box-panel -u sing-box-panel-node -u 'sing-box-panel-*' -u polkit -n 80 查看日志。"

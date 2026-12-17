@@ -52,16 +52,18 @@ type liveFrame struct {
 }
 
 type liveTraffic struct {
-	mu             sync.Mutex
-	startedAt      time.Time
-	previous       node.Snapshot
-	current        liveSample
-	history        []liveSample
-	lastActive     map[string]time.Time
-	activityToSave map[string]time.Time
-	updated        chan struct{}
-	stopped        chan struct{}
-	stopOnce       sync.Once
+	mu                 sync.Mutex
+	startedAt          time.Time
+	previous           node.Snapshot
+	startedAtByService map[node.ServiceID]time.Time
+	previousByService  map[node.ServiceID]node.ServiceSnapshot
+	current            liveSample
+	history            []liveSample
+	lastActive         map[string]time.Time
+	activityToSave     map[string]time.Time
+	updated            chan struct{}
+	stopped            chan struct{}
+	stopOnce           sync.Once
 }
 
 func (l *liveTraffic) restoreActivity(activity map[string]time.Time) {
@@ -85,11 +87,13 @@ func (l *liveTraffic) markActivityPersisted() {
 func (l *liveTraffic) invalidate() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.previous.ReadAt.IsZero() {
+	if l.previous.ReadAt.IsZero() && len(l.previousByService) == 0 {
 		return
 	}
 	l.previous = node.Snapshot{}
 	l.startedAt = time.Time{}
+	clear(l.previousByService)
+	clear(l.startedAtByService)
 	l.current = liveSample{}
 	l.notifyLocked()
 }
@@ -97,38 +101,82 @@ func (l *liveTraffic) invalidate() {
 func (l *liveTraffic) record(snapshot node.Snapshot, activeIDs []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	previous := l.previous
-	elapsed := snapshot.ReadAt.Sub(previous.ReadAt)
-	newGeneration := l.startedAt.IsZero() || snapshot.StartedAt.Sub(l.startedAt).Abs() > startTimeTolerance
-	if !newGeneration && elapsed < time.Second/2 {
-		return
+	if l.startedAtByService == nil {
+		l.startedAtByService = make(map[node.ServiceID]time.Time)
 	}
-	l.previous = snapshot
-	l.current = liveSample{}
-	if newGeneration {
-		l.startedAt = snapshot.StartedAt
+	if l.previousByService == nil {
+		l.previousByService = make(map[node.ServiceID]node.ServiceSnapshot)
 	}
-	for len(l.history) > 0 && l.history[0].at.Before(snapshot.ReadAt.Add(-liveWindow)) {
-		l.history[0] = liveSample{}
-		l.history = l.history[1:]
+	services := snapshot.Services
+	if len(services) == 0 {
+		services = []node.ServiceSnapshot{{
+			ServiceID: node.ServiceSingBox,
+			StartedAt: snapshot.StartedAt,
+			ReadAt:    snapshot.ReadAt,
+			Counters:  snapshot.Counters,
+		}}
 	}
-	if !newGeneration && elapsed <= liveMaxGap {
-		rates := make(map[string]speed, len(activeIDs))
+
+	var (
+		anyUpdated    bool
+		anyMeasured   bool
+		sampleAt      = snapshot.ReadAt
+		rates         = make(map[string]speed, len(activeIDs))
+		measuredAnyID = false
+	)
+	for _, svc := range services {
+		if svc.ReadAt.After(sampleAt) {
+			sampleAt = svc.ReadAt
+		}
+		prev := l.previousByService[svc.ServiceID]
+		prevStart := l.startedAtByService[svc.ServiceID]
+		elapsed := svc.ReadAt.Sub(prev.ReadAt)
+		newGeneration := prevStart.IsZero() || svc.StartedAt.Sub(prevStart).Abs() > startTimeTolerance
+		if !newGeneration && elapsed < time.Second/2 {
+			continue
+		}
+		anyUpdated = true
+		l.previousByService[svc.ServiceID] = svc
+		if newGeneration {
+			l.startedAtByService[svc.ServiceID] = svc.StartedAt
+			continue
+		}
+		if elapsed > liveMaxGap {
+			continue
+		}
+		anyMeasured = true
 		for _, id := range activeIDs {
-			before, after := previous.Counters[id], snapshot.Counters[id]
+			before, after := prev.Counters[id], svc.Counters[id]
 			if after.Upload >= before.Upload && after.Download >= before.Download {
-				rates[id] = speed{
-					Upload:   float64(after.Upload-before.Upload) / elapsed.Seconds(),
-					Download: float64(after.Download-before.Download) / elapsed.Seconds(),
-				}
-				if before != after && snapshot.ReadAt.After(l.lastActive[id]) {
-					at := snapshot.ReadAt.UTC()
+				cur := rates[id]
+				cur.Upload += float64(after.Upload-before.Upload) / elapsed.Seconds()
+				cur.Download += float64(after.Download-before.Download) / elapsed.Seconds()
+				rates[id] = cur
+				measuredAnyID = true
+				if before != after && svc.ReadAt.After(l.lastActive[id]) {
+					at := svc.ReadAt.UTC()
 					l.lastActive[id] = at
 					l.activityToSave[id] = at
 				}
 			}
 		}
-		l.current = liveSample{at: snapshot.ReadAt.UTC(), devices: rates}
+	}
+	if !anyUpdated {
+		return
+	}
+	l.previous = snapshot
+	l.current = liveSample{}
+	for len(l.history) > 0 && l.history[0].at.Before(sampleAt.Add(-liveWindow)) {
+		l.history[0] = liveSample{}
+		l.history = l.history[1:]
+	}
+	if anyMeasured {
+		if !measuredAnyID {
+			for _, id := range activeIDs {
+				rates[id] = speed{}
+			}
+		}
+		l.current = liveSample{at: sampleAt.UTC(), devices: rates}
 		l.history = append(l.history, l.current)
 	}
 	l.notifyLocked()

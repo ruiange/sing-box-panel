@@ -12,7 +12,11 @@ import (
 	"strings"
 )
 
-const counterUserPrefix = "device_"
+const (
+	counterUserPrefix       = "device_"
+	counterWGOutboundPrefix = "device-wg_"
+	wireGuardEndpointTag    = "panel-wireguard"
+)
 
 var (
 	deviceIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -29,13 +33,17 @@ type Config struct {
 	Profiles                             *Profiles
 	RecordDestinations                   bool
 	PanelPort                            int
-	destinationAPI                       *destinationAPIService
+	destinationAPI *destinationAPIService
+	// Auxiliary configures optional managed companion protocol daemons
+	// (OpenVPN, Xray XHTTP, Mieru, Juicity, TrustTunnel, MASQUE).
+	Auxiliary []AuxiliaryService
 	// ReloadCommand is an operator-provided executable and fixed argument list.
 	ReloadCommand []string
 }
 
 type Device struct {
-	ID, UUID string
+	ID, UUID   string
+	TunnelSlot int
 }
 
 func (c *Config) prepare() error {
@@ -80,10 +88,22 @@ func (c *Config) prepare() error {
 	c.ReloadCommand = slices.Clone(c.ReloadCommand)
 	if c.Profiles != nil {
 		profiles := *c.Profiles
-		if err := profiles.validate(c.ListenPort, int(statsAddress.Port())); err != nil {
-			return err
+		if profiles.EnabledServices != nil {
+			copied := make(map[ServiceID]bool, len(profiles.EnabledServices))
+			for k, v := range profiles.EnabledServices {
+				copied[k] = v
+			}
+			profiles.EnabledServices = copied
 		}
 		c.Profiles = &profiles
+		if err := c.prepareAuxiliary(int(statsAddress.Port())); err != nil {
+			return err
+		}
+		if err := c.Profiles.validate(c.ListenPort, int(statsAddress.Port()), c.RealityPrivateKey); err != nil {
+			return err
+		}
+	} else if len(c.Auxiliary) > 0 {
+		return fmt.Errorf("辅助协议服务只能在多协议模式下启用")
 	}
 	return nil
 }
@@ -122,6 +142,28 @@ func renderConfig(c Config, devices []Device) ([]byte, error) {
 		statsUsers = append(statsUsers, name)
 	}
 
+	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
+	routeRules := []map[string]any{
+		{"action": "resolve", "server": "system-dns"},
+		{"ip_is_private": true, "action": "reject"},
+		{"ip_cidr": []string{"0.0.0.0/8", "100.64.0.0/10"}, "action": "reject"},
+		{"network": "udp", "action": "route-options", "udp_connect": true},
+	}
+	statsOutbounds := make([]string, 0)
+	var endpoints []map[string]any
+	if c.Profiles != nil && c.Profiles.WireGuard > 0 {
+		wgEndpoint, wgOutbounds, wgRules, wgStatTags := renderWireGuard(c, devices)
+		endpoints = append(endpoints, wgEndpoint)
+		outbounds = append(outbounds, wgOutbounds...)
+		routeRules = append(routeRules, wgRules...)
+		statsOutbounds = append(statsOutbounds, wgStatTags...)
+	}
+
+	statsConfig := map[string]any{"enabled": true, "users": statsUsers}
+	if len(statsOutbounds) > 0 {
+		statsConfig["outbounds"] = statsOutbounds
+	}
+
 	// Resolve domain-based destinations before applying the private IP rule.
 	// A subscriber must not be able to reach the loopback-only Stats API.
 	document := map[string]any{
@@ -147,22 +189,20 @@ func renderConfig(c Config, devices []Device) ([]byte, error) {
 				},
 			},
 		}},
-		"outbounds": []map[string]string{{"type": "direct", "tag": "direct"}},
+		"outbounds": outbounds,
 		"route": map[string]any{
-			"rules": []map[string]any{
-				{"action": "resolve", "server": "system-dns"},
-				{"ip_is_private": true, "action": "reject"},
-				{"ip_cidr": []string{"0.0.0.0/8", "100.64.0.0/10"}, "action": "reject"},
-				{"network": "udp", "action": "route-options", "udp_connect": true},
-			},
+			"rules": routeRules,
 			"final": "direct",
 		},
 		"experimental": map[string]any{
 			"v2ray_api": map[string]any{
 				"listen": c.StatsAddress,
-				"stats":  map[string]any{"enabled": true, "users": statsUsers},
+				"stats":  statsConfig,
 			},
 		},
+	}
+	if len(endpoints) > 0 {
+		document["endpoints"] = endpoints
 	}
 	if c.Profiles != nil {
 		existing := document["inbounds"].([]map[string]any)

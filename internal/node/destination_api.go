@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
+	"time"
 )
 
 const destinationAPITag = "panel-destinations"
@@ -75,6 +77,11 @@ func (c Config) usableDestinationPort(port uint16) bool {
 			}
 		}
 	}
+	for _, aux := range c.Auxiliary {
+		if addr, err := netip.ParseAddrPort(aux.StatsAddress); err == nil && addr.Port() == port {
+			return false
+		}
+	}
 	return true
 }
 
@@ -82,6 +89,43 @@ func (n *Node) WatchDestinations(ctx context.Context, consume func([]ObservedCon
 	if n.cfg.destinationAPI == nil {
 		return fmt.Errorf("访问记录 API 尚未配置")
 	}
+	var consumeMu sync.Mutex
+	safeConsume := func(items []ObservedConnection) error {
+		consumeMu.Lock()
+		defer consumeMu.Unlock()
+		return consume(items)
+	}
+	pollCtx, cancelPolls := context.WithCancel(ctx)
+	defer cancelPolls()
+	for _, rt := range n.aux {
+		switch rt.cfg.ID {
+		case ServiceOpenVPN, ServiceMieru, ServiceJuicity, ServiceMASQUE:
+			go pollAuxiliaryDestinations(pollCtx, rt, safeConsume)
+		}
+	}
 	api := n.cfg.destinationAPI
-	return SubscribeConnectionEvents(ctx, netip.AddrPortFrom(destinationAPILoopback, api.ListenPort).String(), api.Secret, consume)
+	return SubscribeConnectionEvents(ctx, netip.AddrPortFrom(destinationAPILoopback, api.ListenPort).String(), api.Secret, safeConsume)
+}
+
+func pollAuxiliaryDestinations(ctx context.Context, rt *auxiliaryRuntime, consume func([]ObservedConnection) error) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	var since uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			nextSeq, events, err := rt.pollLoopbackDestinations(reqCtx, since)
+			cancel()
+			if err != nil {
+				continue
+			}
+			since = nextSeq
+			if len(events) > 0 {
+				_ = consume(events)
+			}
+		}
+	}
 }

@@ -40,9 +40,21 @@ done
 [[ $(systemctl show -p FragmentPath --value "$panel_unit") == "/etc/systemd/system/$panel_unit" &&
    $(systemctl show -p FragmentPath --value "$node_unit") == "/etc/systemd/system/$node_unit" &&
    $(systemctl show -p User --value "$panel_unit") == "$service" ]] || die '找不到标准面板或节点服务。'
+rule_needs_update=false
 if [[ -e $rule_path || -L $rule_path ]]; then
-    [[ -f $rule_path && ! -L $rule_path ]] && cmp -s "$rule_source" "$rule_path" ||
-        die "已有自定义规则 ${rule_path}，请先核对。"
+    if [[ ! -f $rule_path || -L $rule_path ]]; then
+        die "已有异常规则文件 ${rule_path}，请先核对。"
+    fi
+    if ! cmp -s "$rule_source" "$rule_path"; then
+        # Allow upgrading the standard legacy single-unit rule installed by older releases.
+        if grep -q 'sing-box-panel-node.service' "$rule_path" && grep -q 'org.freedesktop.systemd1.manage-units' "$rule_path"; then
+            rule_needs_update=true
+        else
+            die "已有自定义规则 ${rule_path}，请先核对。"
+        fi
+    fi
+else
+    rule_needs_update=true
 fi
 
 setting() {
@@ -89,6 +101,7 @@ atomic_install() {
 
 backup=
 rule_added=false
+rule_replaced=false
 env_changed=false
 
 finish() {
@@ -100,6 +113,8 @@ finish() {
     fi
     if [[ $restored == true && $rule_added == true ]]; then
         rm -f -- "$rule_path" || restored=false
+    elif [[ $restored == true && $rule_replaced == true ]]; then
+        atomic_install "$backup/49-sing-box-panel.rules" "$rule_path" 0644 || restored=false
     fi
     if [[ $restored == true && $env_changed == true ]]; then
         printf '已恢复原有配置，备份位于 %s。\n' "$backup" >&2
@@ -114,15 +129,23 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 printf '[修复 1/3] 核对节点服务重启权限。\n' >&2
-if [[ ! -e $rule_path ]]; then
-    rule_added=true
+if [[ $rule_needs_update == true ]]; then
+    if [[ -f $rule_path ]]; then
+        backup=$(mktemp -d /var/backups/sing-box-panel-repair.XXXXXXXX)
+        install -m 0644 -o root -g root "$rule_path" "$backup/49-sing-box-panel.rules"
+        rule_replaced=true
+    else
+        rule_added=true
+    fi
     atomic_install "$rule_source" "$rule_path" 0644 || die '无法安装 polkit 规则。'
 fi
 bash "$policy_check" || die 'polkit 未授予节点重启权限，请查看 journalctl -u polkit.service。'
 
 printf '[修复 2/3] 更新面板的节点控制方式。\n' >&2
 if [[ $control != systemctl ]]; then
-    backup=$(mktemp -d /var/backups/sing-box-panel-repair.XXXXXXXX)
+    if [[ -z $backup ]]; then
+        backup=$(mktemp -d /var/backups/sing-box-panel-repair.XXXXXXXX)
+    fi
     install -m 0600 -o root -g root "$panel_env" "$backup/panel.env"
     awk '$0 !~ /^PANEL_NODE_CONTROL=/ { print } END { print "PANEL_NODE_CONTROL=systemctl" }' \
         "$backup/panel.env" > "$backup/panel.new.env"

@@ -25,6 +25,7 @@ type Device struct {
 	Enabled           bool      `json:"enabled"`
 	UUID              string    `json:"-"`
 	SubscriptionToken string    `json:"-"`
+	TunnelSlot        int       `json:"-"`
 	CreatedAt         time.Time `json:"createdAt"`
 }
 
@@ -245,14 +246,77 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return err
 		}
+		fallthrough
 	case 6:
+		hasTunnelSlot, err := tableHasColumn(ctx, tx, "devices", "tunnel_slot")
+		if err != nil {
+			return err
+		}
+		if !hasTunnelSlot {
+			if _, err = tx.ExecContext(ctx, `ALTER TABLE devices ADD COLUMN tunnel_slot INTEGER`); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE devices SET tunnel_slot = (
+				SELECT COUNT(*) FROM devices d2
+				WHERE d2.created_at < devices.created_at
+				   OR (d2.created_at = devices.created_at AND d2.id <= devices.id)
+			) WHERE tunnel_slot IS NULL;
+			CREATE UNIQUE INDEX IF NOT EXISTS devices_tunnel_slot_unique ON devices(tunnel_slot);
+			CREATE TABLE IF NOT EXISTS service_collector_state (
+				service_id TEXT PRIMARY KEY NOT NULL,
+				started_at TEXT,
+				collected_at TEXT
+			) STRICT;
+			CREATE TABLE IF NOT EXISTS service_traffic_cursor (
+				service_id TEXT NOT NULL,
+				device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+				upload INTEGER NOT NULL CHECK (upload >= 0),
+				download INTEGER NOT NULL CHECK (download >= 0),
+				PRIMARY KEY (service_id, device_id)
+			) STRICT;
+			INSERT OR IGNORE INTO service_collector_state(service_id, started_at, collected_at)
+			SELECT 'sing-box', started_at, collected_at FROM collector_state WHERE id = 1;
+			INSERT OR IGNORE INTO service_traffic_cursor(service_id, device_id, upload, download)
+			SELECT 'sing-box', device_id, upload, download FROM traffic_cursor;
+			PRAGMA user_version = 7;
+		`)
+		if err != nil {
+			return err
+		}
+	case 7:
 	default:
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	return tx.Commit()
 }
 
-const deviceFields = "id, name, enabled, uuid, subscription_token, created_at"
+func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid        int
+			name, typ  string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultVal, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+const deviceFields = "id, name, enabled, uuid, subscription_token, COALESCE(tunnel_slot, 0), created_at"
 const sortableTime = "2006-01-02T15:04:05.000000000Z07:00"
 
 type rowScanner interface {
@@ -262,7 +326,7 @@ type rowScanner interface {
 func scanDevice(row rowScanner) (Device, error) {
 	var device Device
 	var createdAt string
-	if err := row.Scan(&device.ID, &device.Name, &device.Enabled, &device.UUID, &device.SubscriptionToken, &createdAt); err != nil {
+	if err := row.Scan(&device.ID, &device.Name, &device.Enabled, &device.UUID, &device.SubscriptionToken, &device.TunnelSlot, &createdAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Device{}, ErrNotFound
 		}
@@ -303,9 +367,16 @@ func (s *Store) GetDeviceBySubscriptionToken(ctx context.Context, token string) 
 }
 
 func (s *Store) CreateDevice(ctx context.Context, device Device) error {
+	if device.TunnelSlot > 0 {
+		_, err := s.db.ExecContext(ctx, `
+			INSERT INTO devices(id, name, enabled, uuid, subscription_token, tunnel_slot, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, device.ID, device.Name, device.Enabled, device.UUID, device.SubscriptionToken, device.TunnelSlot, device.CreatedAt.UTC().Format(sortableTime))
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO devices(id, name, enabled, uuid, subscription_token, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO devices(id, name, enabled, uuid, subscription_token, tunnel_slot, created_at)
+		VALUES (?, ?, ?, ?, ?, COALESCE((SELECT MAX(tunnel_slot) FROM devices), 0) + 1, ?)
 	`, device.ID, device.Name, device.Enabled, device.UUID, device.SubscriptionToken, device.CreatedAt.UTC().Format(sortableTime))
 	return err
 }

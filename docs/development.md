@@ -75,36 +75,57 @@ sudo bash install.sh --http --multiprotocol 203.0.113.10
 
 ## 节点协议与端口
 
-新服务器使用一键安装或 `install.sh --multiprotocol` 即可启用。已安装的单协议面板可使用安装包内的 `sudo bash upgrade.sh` 开启多协议。脚本先备份环境、节点配置、数据库和二进制，再启用多协议并等待监听就绪。原面板地址、设备、VLESS Reality 的 UUID、Reality 密钥和订阅 URL 保留。核心重载时连接会短暂中断。升级成功后，在客户端刷新当前订阅。
+下表列出多协议模式下的全部 28 个可选节点（E01–E13 原有 13 个节点 + N01–N15 新增 15 个节点）。需求设计、兼容性基线与验收记录见 [28 个节点开发交接](protocol-expansion.md)。
 
-| 默认端口 | 传输 | 节点 |
-| --- | --- | --- |
-| 8443 | TCP | VLESS Reality / XTLS Vision |
-| 8444 | UDP | Hysteria2 |
-| 8445 | UDP | TUIC v5 |
-| 8446 | TCP | ShadowTLS v3 + Shadowsocks |
-| 8447 | TCP、UDP | Shadowsocks |
-| 8448 | TCP | Trojan |
-| 8449 | TCP | VMess WebSocket |
-| 8450 | TCP | VLESS WebSocket TLS |
-| 8451 | TCP | VLESS H2 Reality |
-| 8452 | TCP | VLESS gRPC Reality |
-| 8453 | TCP | AnyTLS |
-| 8454 | TCP | Naive HTTP/2 |
-| 8455 | UDP | Naive HTTP/3 |
+新服务器使用一键安装或 `install.sh --multiprotocol` 即可启用。已安装的单协议面板可使用安装包内的 `sudo bash upgrade.sh` 开启多协议；已有 13 节点实例可通过 `sudo dsb 4` 或 `update.sh` 原地升级到 28 节点。脚本先备份环境、节点配置、数据库和二进制，再启用多协议并等待全部服务就绪。原面板地址、设备、VLESS Reality 的 UUID、Reality 密钥、既有凭据和订阅 URL 保留。核心重载时连接会短暂中断。升级成功后，在客户端刷新当前订阅。
 
-默认节点端口如上，若原安装指定了不同的基准端口，额外节点在基准端口后依次加 1 到 12。HTTP 面板仍可走 `9443`，这些协议不要求服务器开放 `443`。设备上传和下载使用同一个设备标识计量。节点使用独立保存在数据目录中的证书，兼容的订阅格式内附证书或指纹。
+| 编号 | 默认端口 | 传输 | 节点 | 承载服务 |
+| --- | --- | --- | --- | --- |
+| E01 | 8443 | TCP | VLESS Reality / XTLS Vision | `sing-box-panel-core` |
+| E02 | 8444 | UDP | Hysteria2 | `sing-box-panel-core` |
+| E03 | 8445 | UDP | TUIC v5 | `sing-box-panel-core` |
+| E04 | 8446 | TCP | ShadowTLS v3 + Shadowsocks | `sing-box-panel-core` |
+| E05 | 8447 | TCP、UDP | Shadowsocks | `sing-box-panel-core` |
+| E06 | 8448 | TCP | Trojan | `sing-box-panel-core` |
+| E07 | 8449 | TCP | VMess WebSocket | `sing-box-panel-core` |
+| E08 | 8450 | TCP | VLESS WebSocket TLS | `sing-box-panel-core` |
+| E09 | 8451 | TCP | VLESS H2 Reality | `sing-box-panel-core` |
+| E10 | 8452 | TCP | VLESS gRPC Reality | `sing-box-panel-core` |
+| E11 | 8453 | TCP | AnyTLS | `sing-box-panel-core` |
+| E12 | 8454 | TCP | Naive HTTP/2 | `sing-box-panel-core` |
+| E13 | 8455 | UDP | Naive HTTP/3 | `sing-box-panel-core` |
+| N01 | 8456 | UDP | WireGuard | `sing-box-panel-core` |
+| N04 | 8457 | TCP | VLESS TCP TLS | `sing-box-panel-core` |
+| N05 | 8458 | TCP | Trojan WebSocket TLS | `sing-box-panel-core` |
+| N06 | 8459 | TCP | Trojan gRPC TLS | `sing-box-panel-core` |
+| N07 | 8460 | TCP | VLESS HTTPUpgrade TLS | `sing-box-panel-core` |
+| N09 | 8461 | UDP | Hysteria 1 | `sing-box-panel-core` |
+| N10 | 8462 | TCP | HTTPS Proxy | `sing-box-panel-core` |
+| N02 | 8463 | TCP | Snell v5 | `sing-box-panel-core` |
+| N03 | 8464 | TCP | Snell v6 | `sing-box-panel-core` |
+| N08 | 8465 | TCP、UDP | OpenVPN（UDP / TCP） | `sing-box-panel-openvpn` |
+| N11 | 8466 | TCP | VLESS XHTTP | `sing-box-panel-xray` |
+| N12 | 8467 | TCP、UDP | Mieru（TCP / UDP） | `sing-box-panel-mieru` |
+| N13 | 8468 | UDP | Juicity | `sing-box-panel-juicity` |
+| N14 | 8469 | TCP、UDP | TrustTunnel（HTTP/2 / HTTP/3） | `sing-box-panel-trusttunnel` |
+| N15 | 8470 | TCP、UDP | MASQUE（CONNECT-UDP / CONNECT-IP） | `sing-box-panel-masque` |
 
-Shadowrocket 可使用原有链接，或在基础订阅 URL 后加 `/shadowrocket`。多协议订阅按固定顺序优先列出 Hysteria2、VLESS Reality（仅显示设备名）、TUIC、AnyTLS 和 Trojan，其余节点按上表顺序排列。更新订阅即可获取新顺序。
+默认节点端口如上，若原安装指定了不同的基准端口（上限 `65508`），额外节点在基准端口后依次加 1 到 27；本机回环统计端口从 `127.0.0.1:10085` 起连续占用 7 个端口（`10085–10091`，不对外开放）。HTTP 面板仍可走 `9443`，这些协议不要求服务器开放 `443`。所有 7 个服务均以同一个设备 ID 独立维护游标并汇总到设备用量与实时速率。节点使用独立保存在数据目录中的证书，OpenVPN 单独维护 `node-tls/openvpn/` 下的 CA 与 `tls-crypt` 密钥。
 
-各订阅只导出对应客户端可表达的协议，Clash/Mihomo 订阅不含 Naive。sing-box 全量订阅中的 Naive 需要客户端核心支持 `with_naive_outbound`。
+Shadowrocket 可使用原有链接，或在基础订阅 URL 后加 `/shadowrocket`。多协议订阅保留原有前 5 项固定顺序（Hysteria2、VLESS Reality 仅显示设备名、TUIC、AnyTLS、Trojan）及原有 13 项次序，新增支持项追加在后。
+
+各订阅只导出对应客户端可表达的协议：
+- **sing-box**（含 macOS 客户端）：导出 24 项（21 个 outbound + 3 个 endpoint：WireGuard、OpenVPN UDP、OpenVPN TCP）。其中 Naive 需要 `with_naive_outbound`，WireGuard 需要 `with_gvisor,with_wireguard`，OpenVPN 需要 `with_openvpn`。
+- **Clash / Mihomo**：导出 24 项（含 WireGuard、VLESS TCP TLS / HTTPUpgrade / XHTTP、Trojan WS / gRPC、Hysteria 1、HTTPS Proxy、Snell v6、Mieru TCP/UDP、TrustTunnel H2/H3；不含 Naive、Snell v5、OpenVPN、Juicity、MASQUE）。
+- **v2rayN / Shadowrocket**：导出所有标准分享链接支持的协议（含 WireGuard、VLESS TCP/HTTPUpgrade/XHTTP、Trojan WS/gRPC、Hysteria 1、HTTPS Proxy、Snell v5/v6、Juicity 等）。
+- **独立配置下载**：`/sub/{token}/{format}` 额外支持 `wireguard`（`.conf`）、`openvpn-udp` / `openvpn-tcp`（`.ovpn`）、`trusttunnel` / `trusttunnel-h3`（`.toml`）、`trusttunnel-uri`（`tt://` 深链）、`masque`（`.json`）。
 
 ## 手动部署和已有反向代理
 
-1. 从 [sing-box 上游](https://github.com/SagerNet/sing-box/tree/v1.14.4) 构建经过验证的 v1.14.4。在源码目录运行下列命令，安装到 `/usr/local/bin/sing-box-panel-core`。确认 `version` 的 Tags 中有 `with_utls`、`with_v2ray_api`、`with_quic` 和 `with_grpc`，并与现有核心使用不同路径。
+1. 从 [sing-box 上游](https://github.com/SagerNet/sing-box/tree/v1.14.4) 构建经过验证的 v1.14.4。在源码目录运行下列命令，安装到 `/usr/local/bin/sing-box-panel-core`。确认 `version` 的 Tags 中有 `with_gvisor`、`with_utls`、`with_v2ray_api`、`with_quic`、`with_grpc` 和 `with_wireguard`，并与现有核心使用不同路径。
 
    ```bash
-   go build -tags with_utls,with_v2ray_api,with_quic,with_grpc -o sing-box-panel-core ./cmd/sing-box
+   go build -tags with_gvisor,with_utls,with_v2ray_api,with_quic,with_grpc,with_wireguard -o sing-box-panel-core ./cmd/sing-box
    ./sing-box-panel-core version
    ./sing-box-panel-core generate reality-keypair
    openssl rand -hex 8
@@ -119,8 +140,8 @@ Shadowrocket 可使用原有链接，或在基础订阅 URL 后加 `/shadowrocke
    pnpm --dir web build
    ```
 
-3. 创建系统用户和组 `sing-box-panel`，将 [部署模板](../deploy/) 中两个 `.service` 安装到 `/etc/systemd/system/`。把 `panel.env.example` 复制到 `/etc/sing-box-panel/panel.env`，权限设为 `0600`，所有者为 root。填写管理员密码、面板 HTTPS 地址、节点公网 IP 或域名、Reality 握手域名、私钥及 short ID。订阅的 Reality 公钥由私钥推导。`PANEL_REALITY_HANDSHAKE_HOST` 默认与握手域名相同。
-4. 安装 `polkitd`，将 `deploy/49-sing-box-panel.rules` 以 `0644` 权限安装到 `/etc/polkit-1/rules.d/`。该规则仅授权 `sing-box-panel` 系统账户重启 `sing-box-panel-node.service`。可执行文件、systemd unit、环境文件和 polkit 规则均由 root 管理。默认使用非特权端口 8443，若使用低于 1024 的端口，须为节点 unit 配置 `CAP_NET_BIND_SERVICE`。默认 Web 和统计端口只接受本机连接，公网仅开放 HTTPS 和 VLESS TCP 端口。`deploy/Caddyfile.example` 可作反向代理参考。只有代理会覆盖 `X-Real-IP` 且面板端口仅本机开放时，才设 `PANEL_TRUST_LOCAL_PROXY=true` 以按真实地址限制登录尝试。
+3. 创建系统用户和组 `sing-box-panel`，将 [部署模板](../deploy/) 中的面板、主节点及 6 个辅助节点 `.service` 安装到 `/etc/systemd/system/`（辅助服务二进制放到 `/usr/local/bin/sing-box-panel-{xray,openvpn,mieru,juicity,trusttunnel,masque}` 后会自动发现）。把 `panel.env.example` 复制到 `/etc/sing-box-panel/panel.env`，权限设为 `0600`，所有者为 root。填写管理员密码、面板 HTTPS 地址、节点公网 IP 或域名、Reality 握手域名、私钥及 short ID。订阅的 Reality 公钥由私钥推导。`PANEL_REALITY_HANDSHAKE_HOST` 默认与握手域名相同。
+4. 安装 `polkitd`，将 `deploy/49-sing-box-panel.rules` 以 `0644` 权限安装到 `/etc/polkit-1/rules.d/`。该规则仅授权 `sing-box-panel` 系统账户重启 `sing-box-panel-node.service` 与 6 个辅助节点服务。可执行文件、systemd unit、环境文件和 polkit 规则均由 root 管理。默认使用非特权端口 8443，若使用低于 1024 的端口，须为节点 unit 配置 `CAP_NET_BIND_SERVICE`。默认 Web 和统计端口只接受本机连接，公网仅开放管理端口与节点端口。`deploy/Caddyfile.example` 可作反向代理参考。只有代理会覆盖 `X-Real-IP` 且面板端口仅本机开放时，才设 `PANEL_TRUST_LOCAL_PROXY=true` 以按真实地址限制登录尝试。
 5. 如需管理菜单，从仓库根目录运行 `sudo install -m 0755 -o root -g root deploy/dsb.sh /usr/local/bin/dsb`。本地编译且未注入发布版本时，`dsb 1` 显示 `dev`。
 6. 执行 `sudo systemctl daemon-reload` 与 `sudo systemctl enable --now sing-box-panel.service`。面板首次启动会写入配置并启动节点服务。`journalctl -u sing-box-panel.service -u sing-box-panel-node.service` 可查看日志。
 
@@ -134,9 +155,14 @@ Shadowrocket 可使用原有链接，或在基础订阅 URL 后加 `/shadowrocke
 ## 后端验证
 
 ```bash
-go test ./...
+go test -count=1 ./...
 go vet ./...
+(cd services/openvpn && go vet -tags with_gvisor ./...)
+(cd services/mieru && go vet ./...)
+(cd services/juicity && go vet ./... && go test -count=1 ./...)
+(cd services/masque && go vet -tags with_gvisor ./...)
 TEST_SING_BOX_BINARY=/path/to/sing-box-panel-core go test ./...
-TEST_SING_BOX_BINARY=/path/to/sing-box-panel-core TEST_REALITY_TARGET=https://www.example.com/ go test ./internal/panel
-TEST_FULL_SING_BOX_BINARY=/path/to/sing-box-with-naive-outbound TEST_REALITY_TARGET=https://www.example.com/ go test ./internal/panel -run TestTrafficThroughEveryProfile
+TEST_SING_BOX_MULTIPROTOCOL_BINARY=/path/to/sing-box-panel-core go test ./internal/node -run TestMultiProtocolWithoutDevices
+TEST_FULL_SING_BOX_BINARY=/path/to/sing-box-with-naive-outbound TEST_REALITY_TARGET=https://1.1.1.1/cdn-cgi/trace go test ./internal/panel -run TestTrafficThroughEveryProfile
+TEST_SING_BOX_BINARY=/path/to/sing-box-panel-core TEST_SING_BOX_CLIENT_BINARY=/path/to/sing-box-full TEST_MIHOMO_BINARY=/path/to/mihomo TEST_AUX_BIN_DIR=/path/to/aux-bins TEST_REALITY_TARGET=https://1.1.1.1/cdn-cgi/trace go test -v ./internal/panel -run 'TestAll28ProtocolsSubscriptionAndMihomoValidation|TestAuxiliaryServicesRealE2E'
 ```

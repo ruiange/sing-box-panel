@@ -109,14 +109,33 @@ func (s *Service) sampleLocked(ctx context.Context, persist bool) error {
 		s.status = "ok"
 		return nil
 	}
-	stats := make(map[string]store.Counters, len(snapshot.Counters))
-	for id, counters := range snapshot.Counters {
-		stats[id] = store.Counters{Upload: counters.Upload, Download: counters.Download}
-	}
 	activity := s.live.pendingActivity()
-	if err := s.store.RecordTrafficWithActivity(ctx, snapshot.ReadAt, snapshot.StartedAt, stats, s.cfg.Zone, activity); err != nil {
+	var recordErr error
+	if len(snapshot.Services) > 0 {
+		svcSnapshots := make([]store.ServiceTrafficSnapshot, 0, len(snapshot.Services))
+		for _, svc := range snapshot.Services {
+			svcCounters := make(map[string]store.Counters, len(svc.Counters))
+			for id, c := range svc.Counters {
+				svcCounters[id] = store.Counters{Upload: c.Upload, Download: c.Download}
+			}
+			svcSnapshots = append(svcSnapshots, store.ServiceTrafficSnapshot{
+				ServiceID:   string(svc.ServiceID),
+				CollectedAt: svc.ReadAt,
+				StartedAt:   svc.StartedAt,
+				Counters:    svcCounters,
+			})
+		}
+		recordErr = s.store.RecordMultiServiceTrafficWithActivity(ctx, svcSnapshots, s.cfg.Zone, activity)
+	} else {
+		stats := make(map[string]store.Counters, len(snapshot.Counters))
+		for id, counters := range snapshot.Counters {
+			stats[id] = store.Counters{Upload: counters.Upload, Download: counters.Download}
+		}
+		recordErr = s.store.RecordTrafficWithActivity(ctx, snapshot.ReadAt, snapshot.StartedAt, stats, s.cfg.Zone, activity)
+	}
+	if recordErr != nil {
 		s.status = "error"
-		return err
+		return recordErr
 	}
 	s.live.markActivityPersisted()
 	s.lastPersisted = snapshot.ReadAt
@@ -135,7 +154,7 @@ func (s *Service) applyLocked(ctx context.Context) error {
 	active := make([]node.Device, 0, len(devices))
 	for _, device := range devices {
 		if device.Enabled {
-			active = append(active, node.Device{ID: device.ID, UUID: device.UUID})
+			active = append(active, node.Device{ID: device.ID, UUID: device.UUID, TunnelSlot: device.TunnelSlot})
 		}
 	}
 	reloaded, applyErr := s.node.Apply(ctx, active)

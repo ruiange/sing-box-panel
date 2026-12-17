@@ -43,8 +43,8 @@ enum SubscriptionFixtures {
     }
     """#
 
-    /// Multi-protocol panel subscription (`Profiles != nil`) with all 13 selectable protocols,
-    /// `shadowtls-transport` detour helper, and `proxy` selector outbound.
+    /// Multi-protocol panel subscription (`Profiles != nil`) with all 24 sing-box selectable entries
+    /// (21 outbounds + 3 endpoints: WireGuard, OpenVPN UDP, OpenVPN TCP), `shadowtls-transport` helper, and `proxy` selector.
     static let multiProtocolJSON = #"""
     {
       "dns": {
@@ -266,6 +266,114 @@ enum SubscriptionFixtures {
           }
         },
         {
+          "type": "vless",
+          "tag": "示例 Mac · VLESS TCP TLS",
+          "server": "203.0.113.10",
+          "server_port": 8457,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "tls": {
+            "enabled": true,
+            "server_name": "panel-node.invalid",
+            "certificate_public_key_sha256": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+          }
+        },
+        {
+          "type": "trojan",
+          "tag": "示例 Mac · Trojan WS TLS",
+          "server": "203.0.113.10",
+          "server_port": 8458,
+          "password": "example-trojan-ws-password-placeholder",
+          "tls": {
+            "enabled": true,
+            "server_name": "panel-node.invalid",
+            "alpn": ["http/1.1"],
+            "certificate_public_key_sha256": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+          },
+          "transport": {
+            "type": "ws",
+            "path": "/panel"
+          }
+        },
+        {
+          "type": "trojan",
+          "tag": "示例 Mac · Trojan gRPC TLS",
+          "server": "203.0.113.10",
+          "server_port": 8459,
+          "password": "example-trojan-grpc-password-placeholder",
+          "tls": {
+            "enabled": true,
+            "server_name": "panel-node.invalid",
+            "alpn": ["h2"],
+            "certificate_public_key_sha256": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+          },
+          "transport": {
+            "type": "grpc",
+            "service_name": "panel-grpc"
+          }
+        },
+        {
+          "type": "vless",
+          "tag": "示例 Mac · VLESS HTTPUpgrade TLS",
+          "server": "203.0.113.10",
+          "server_port": 8460,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "tls": {
+            "enabled": true,
+            "server_name": "panel-node.invalid",
+            "alpn": ["http/1.1"],
+            "certificate_public_key_sha256": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+          },
+          "transport": {
+            "type": "httpupgrade",
+            "path": "/panel-hu",
+            "host": "panel-node.invalid"
+          }
+        },
+        {
+          "type": "hysteria",
+          "tag": "示例 Mac · Hysteria 1",
+          "server": "203.0.113.10",
+          "server_port": 8461,
+          "up_mbps": 100,
+          "down_mbps": 100,
+          "auth_str": "example-hysteria-auth-placeholder",
+          "tls": {
+            "enabled": true,
+            "server_name": "panel-node.invalid",
+            "alpn": ["h3"],
+            "certificate_public_key_sha256": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+          }
+        },
+        {
+          "type": "http",
+          "tag": "示例 Mac · HTTPS Proxy",
+          "server": "203.0.113.10",
+          "server_port": 8462,
+          "username": "device_00000000-0000-4000-8000-000000000001",
+          "password": "example-https-password-placeholder",
+          "tls": {
+            "enabled": true,
+            "server_name": "panel-node.invalid",
+            "certificate_public_key_sha256": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+          }
+        },
+        {
+          "type": "snell",
+          "tag": "示例 Mac · Snell v5",
+          "server": "203.0.113.10",
+          "server_port": 8463,
+          "version": 5,
+          "psk": "example-snell-v5-psk-placeholder"
+        },
+        {
+          "type": "snell",
+          "tag": "示例 Mac · Snell v6",
+          "server": "203.0.113.10",
+          "server_port": 8464,
+          "version": 6,
+          "psk": "example-snell-v6-psk-placeholder"
+        },
+        {
           "type": "shadowtls",
           "tag": "shadowtls-transport",
           "server": "203.0.113.10",
@@ -294,8 +402,61 @@ enum SubscriptionFixtures {
             "示例 Mac · gRPC Reality",
             "示例 Mac · AnyTLS",
             "示例 Mac · Naive HTTP2",
-            "示例 Mac · Naive HTTP3"
+            "示例 Mac · Naive HTTP3",
+            "示例 Mac · WireGuard",
+            "示例 Mac · VLESS TCP TLS",
+            "示例 Mac · Trojan WS TLS",
+            "示例 Mac · Trojan gRPC TLS",
+            "示例 Mac · VLESS HTTPUpgrade TLS",
+            "示例 Mac · Hysteria 1",
+            "示例 Mac · HTTPS Proxy",
+            "示例 Mac · Snell v5",
+            "示例 Mac · Snell v6",
+            "示例 Mac · OpenVPN UDP",
+            "示例 Mac · OpenVPN TCP"
           ]
+        }
+      ],
+      "endpoints": [
+        {
+          "type": "wireguard",
+          "tag": "示例 Mac · WireGuard",
+          "address": ["10.66.0.2/32", "fd66:7164:6400::2/128"],
+          "private_key": "EXAMPLE_WG_PRIVATE_KEY_PLACEHOLDER_ONLY=====",
+          "mtu": 1408,
+          "peers": [
+            {
+              "address": "203.0.113.10",
+              "port": 8456,
+              "public_key": "EXAMPLE_WG_PUBLIC_KEY_PLACEHOLDER_ONLY======",
+              "allowed_ips": ["0.0.0.0/0", "::/0"],
+              "persistent_keepalive_interval": 25
+            }
+          ]
+        },
+        {
+          "type": "openvpn-client",
+          "tag": "示例 Mac · OpenVPN UDP",
+          "server": "203.0.113.10",
+          "server_port": 8465,
+          "transport": "udp",
+          "username": "device_00000000-0000-4000-8000-000000000001",
+          "password": "example-openvpn-password-placeholder",
+          "tls": {
+            "certificate": ["-----BEGIN CERTIFICATE-----\nEXAMPLE\n-----END CERTIFICATE-----"]
+          }
+        },
+        {
+          "type": "openvpn-client",
+          "tag": "示例 Mac · OpenVPN TCP",
+          "server": "203.0.113.10",
+          "server_port": 8465,
+          "transport": "tcp",
+          "username": "device_00000000-0000-4000-8000-000000000001",
+          "password": "example-openvpn-password-placeholder",
+          "tls": {
+            "certificate": ["-----BEGIN CERTIFICATE-----\nEXAMPLE\n-----END CERTIFICATE-----"]
+          }
         }
       ],
       "route": {

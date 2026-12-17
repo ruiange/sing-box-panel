@@ -1,7 +1,16 @@
 polkit.addRule(function (action, subject) {
+    var allowedUnits = {
+        "sing-box-panel-node.service": true,
+        "sing-box-panel-xray.service": true,
+        "sing-box-panel-openvpn.service": true,
+        "sing-box-panel-mieru.service": true,
+        "sing-box-panel-juicity.service": true,
+        "sing-box-panel-trusttunnel.service": true,
+        "sing-box-panel-masque.service": true
+    };
     if (subject.user === "sing-box-panel" &&
         action.id === "org.freedesktop.systemd1.manage-units" &&
-        action.lookup("unit") === "sing-box-panel-node.service" &&
+        allowedUnits[action.lookup("unit")] === true &&
         action.lookup("verb") === "restart") {
         return polkit.Result.YES;
     }

@@ -169,6 +169,16 @@ export function MobileDeviceSubscription({ device, onClose, onExpired }: DeviceD
     }
   }
 
+  async function copyDownloadURL(targetUrl: string, label: string) {
+    setCopyNotice('')
+    try {
+      await navigator.clipboard.writeText(targetUrl)
+      Toast.show({ content: `已复制「${label}」链接` })
+    } catch {
+      setCopyNotice(`无法自动复制，请直接打开「${label}」。`)
+    }
+  }
+
   return (
     <MobileDeviceSheet title="设备订阅" description={device.name} locked={rotateLocked}
       onClose={() => { if (!rotation.current) onClose() }}>
@@ -203,6 +213,33 @@ export function MobileDeviceSubscription({ device, onClose, onExpired }: DeviceD
         {copyNotice && <p className="mobile-device-sheet-note" role="status">{copyNotice}</p>}
         {url && !busy && (
           <MobileDeviceQR key={url} deviceId={device.id} format={format} address={address} onExpired={onExpired} />
+        )}
+        {links?.downloads && links.downloads.length > 0 && !busy && (
+          <div className="mobile-device-field">
+            <label>独立客户端配置</label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {links.downloads.map((item) => {
+                const targetUrl = address === 'ipv6' && item.ipv6Url ? item.ipv6Url : item.url
+                return item.filename ? (
+                  <a
+                    key={item.format}
+                    href={targetUrl}
+                    download={item.filename}
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <Button size="small" fill="outline">{item.label}</Button>
+                  </a>
+                ) : (
+                  <Button
+                    key={item.format}
+                    size="small"
+                    fill="outline"
+                    onClick={() => void copyDownloadURL(targetUrl, item.label)}
+                  >{item.label}</Button>
+                )
+              })}
+            </div>
+          </div>
         )}
         {error && (
           <>

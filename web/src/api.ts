@@ -60,9 +60,18 @@ export interface LiveTraffic {
 export type SubscriptionFormat = 'clash' | 'sing-box' | 'v2ray' | 'shadowrocket'
 export type SubscriptionAddress = 'default' | 'ipv6'
 
+export interface SubscriptionDownload {
+  format: string
+  label: string
+  filename?: string
+  url: string
+  ipv6Url?: string
+}
+
 export interface SubscriptionLinks {
   url: string
   ipv6Url?: string
+  downloads?: SubscriptionDownload[]
 }
 
 export interface SiteSettings {

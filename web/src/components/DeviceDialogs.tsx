@@ -1,5 +1,5 @@
-import { CopyOutlined, LinkOutlined } from '@ant-design/icons'
-import { Alert, Button, Flex, Input, Modal, Segmented, Space, Typography, type InputRef } from 'antd'
+import { CopyOutlined, DownloadOutlined, LinkOutlined } from '@ant-design/icons'
+import { Alert, Button, Divider, Flex, Input, Modal, Segmented, Space, Typography, type InputRef } from 'antd'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import {
   api, APIError, errorMessage, type Device, type SubscriptionAddress, type SubscriptionFormat, type SubscriptionLinks,
@@ -249,6 +249,17 @@ function DeviceSubscriptionDialog({ device, onClose, onExpired }: DialogCallback
     }
   }
 
+  async function copyDownloadURL(targetUrl: string, label: string) {
+    setError('')
+    setFeedback('')
+    try {
+      await navigator.clipboard.writeText(targetUrl)
+      setFeedback(`已复制「${label}」链接`)
+    } catch {
+      setError(`无法自动复制，请直接打开或下载「${label}」。`)
+    }
+  }
+
   return (
     <Modal
       open
@@ -319,6 +330,35 @@ function DeviceSubscriptionDialog({ device, onClose, onExpired }: DialogCallback
             key={subscriptionURL} deviceId={device.id} format={format} formatName={formatName}
             address={address} onExpired={onExpired}
           />
+        )}
+        {links?.downloads && links.downloads.length > 0 && !busy && (
+          <>
+            <Divider style={{ margin: '4px 0' }} />
+            <Flex vertical gap={8}>
+              <Typography.Text type="secondary">独立客户端配置（WireGuard / OpenVPN / TrustTunnel / MASQUE）</Typography.Text>
+              <Flex wrap="wrap" gap={8}>
+                {links.downloads.map((item) => {
+                  const targetUrl = address === 'ipv6' && item.ipv6Url ? item.ipv6Url : item.url
+                  return item.filename ? (
+                    <Button
+                      key={item.format}
+                      size="small"
+                      icon={<DownloadOutlined />}
+                      href={targetUrl}
+                      download={item.filename}
+                    >{item.label}</Button>
+                  ) : (
+                    <Button
+                      key={item.format}
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={() => void copyDownloadURL(targetUrl, item.label)}
+                    >{item.label}</Button>
+                  )
+                })}
+              </Flex>
+            </Flex>
+          </>
         )}
         {confirming && <Alert type="warning" showIcon message="更新后，旧订阅链接将失效。已导入的节点配置仍可使用。" />}
         {error && (

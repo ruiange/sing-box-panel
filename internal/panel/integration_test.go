@@ -280,6 +280,7 @@ func proxyRequest(t *testing.T, ctx context.Context, binary, dir, label, target 
 	var config struct {
 		Inbounds  []map[string]any `json:"inbounds"`
 		Outbounds []map[string]any `json:"outbounds"`
+		Endpoints json.RawMessage  `json:"endpoints,omitempty"`
 		Route     map[string]any   `json:"route"`
 		DNS       json.RawMessage  `json:"dns,omitempty"`
 	}

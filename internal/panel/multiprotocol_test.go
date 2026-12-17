@@ -31,7 +31,7 @@ func TestTrafficThroughEveryProfile(t *testing.T) {
 	if err != nil || serverURL.Scheme != "https" || serverURL.Hostname() == "" || serverURL.Port() != "" {
 		t.Fatal("TEST_REALITY_TARGET must be an HTTPS URL on port 443")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -90,10 +90,10 @@ fi
 		t.Fatal(err)
 	}
 	defer n.Close()
-	if _, err := n.Apply(ctx, []node.Device{{ID: id, UUID: credential}}); err != nil {
+	if _, err := n.Apply(ctx, []node.Device{{ID: id, UUID: credential, TunnelSlot: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	client := cfg.Endpoint.singBoxConfig(store.Device{ID: id, UUID: credential, Name: "device"})
+	client := cfg.Endpoint.singBoxConfig(store.Device{ID: id, UUID: credential, Name: "device", TunnelSlot: 1})
 	raw, err := json.Marshal(client)
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +101,7 @@ fi
 	var document struct {
 		Inbounds  []map[string]any `json:"inbounds"`
 		Outbounds []map[string]any `json:"outbounds"`
+		Endpoints []map[string]any `json:"endpoints"`
 	}
 	if err := json.Unmarshal(raw, &document); err != nil {
 		t.Fatal(err)
@@ -113,8 +114,8 @@ fi
 			}
 		}
 	}
-	if len(profiles) != 13 {
-		t.Fatalf("got %d externally selectable outbounds; want 13 (%v)", len(profiles), profiles)
+	if len(profiles) != 22 {
+		t.Fatalf("got %d externally selectable outbounds; want 22 (%v)", len(profiles), profiles)
 	}
 	for _, tag := range profiles {
 		t.Run(tag, func(t *testing.T) {
@@ -123,6 +124,9 @@ fi
 				t.Fatal(err)
 			}
 			set := map[string]any{"inbounds": document.Inbounds, "outbounds": document.Outbounds, "route": map[string]any{"final": tag}}
+			if len(document.Endpoints) > 0 {
+				set["endpoints"] = document.Endpoints
+			}
 			if advanced, ok := client["dns"]; ok {
 				set["dns"] = advanced
 			}
@@ -145,11 +149,12 @@ fi
 
 func freeProfilePorts(t *testing.T) int {
 	t.Helper()
+	span := node.ProtocolPortSpan + 1
 	for attempt := range 100 {
-		base := 24000 + 15*attempt
+		base := 24000 + 35*attempt
 		var sockets []net.Listener
 		var packets []net.PacketConn
-		for port := base; port <= base+12; port++ {
+		for port := base; port <= base+node.ProtocolPortSpan; port++ {
 			address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 			socket, err := net.Listen("tcp4", address)
 			if err != nil {
@@ -168,10 +173,10 @@ func freeProfilePorts(t *testing.T) int {
 		for _, packet := range packets {
 			packet.Close()
 		}
-		if len(sockets) == 13 && len(packets) == 13 {
+		if len(sockets) == span && len(packets) == span {
 			return base
 		}
 	}
-	t.Fatal("could not reserve 13 adjacent TCP and UDP ports")
+	t.Fatalf("could not reserve %d adjacent TCP and UDP ports", span)
 	return 0
 }

@@ -41,10 +41,13 @@ enum SingBoxSubscriptionParser {
             throw SubscriptionImportError.missingOutbounds
         }
 
+        let rawEndpoints = (root["endpoints"] as? [[String: Any]]) ?? []
         let routeFinal = nonEmptyString((root["route"] as? [String: Any])?["final"])
 
         var outboundsByTag: [String: [String: Any]] = [:]
         var orderedOutbounds: [(tag: String, dict: [String: Any])] = []
+        var endpointsByTag: [String: [String: Any]] = [:]
+        var orderedEndpoints: [(tag: String, dict: [String: Any])] = []
         var detourTargetTags: Set<String> = []
 
         for outbound in rawOutbounds {
@@ -61,6 +64,17 @@ enum SingBoxSubscriptionParser {
             }
         }
 
+        for endpoint in rawEndpoints {
+            guard let tag = nonEmptyString(endpoint["tag"]),
+                  nonEmptyString(endpoint["type"]) != nil else {
+                continue
+            }
+            if endpointsByTag[tag] == nil {
+                endpointsByTag[tag] = endpoint
+            }
+            orderedEndpoints.append((tag: tag, dict: endpoint))
+        }
+
         let selector = findSelectorOutbound(
             orderedOutbounds: orderedOutbounds,
             outboundsByTag: outboundsByTag,
@@ -70,7 +84,7 @@ enum SingBoxSubscriptionParser {
         let structure: SubscriptionStructure
         let selectorTag: String?
         let defaultNodeTag: String?
-        let candidateItems: [(tag: String, dict: [String: Any])]
+        let candidateItems: [(tag: String, dict: [String: Any], isEndpoint: Bool)]
 
         if let selector {
             structure = .multiProtocol
@@ -79,29 +93,36 @@ enum SingBoxSubscriptionParser {
 
             let rawChoices = (selector.dict["outbounds"] as? [Any])?.compactMap { nonEmptyString($0) } ?? []
             candidateItems = rawChoices.compactMap { tag in
-                guard let dict = outboundsByTag[tag],
-                      let type = nonEmptyString(dict["type"])?.lowercased(),
-                      !utilityOutboundTypes.contains(type) else {
-                    return nil
+                if let dict = outboundsByTag[tag],
+                   let type = nonEmptyString(dict["type"])?.lowercased(),
+                   !utilityOutboundTypes.contains(type) {
+                    return (tag: tag, dict: dict, isEndpoint: false)
                 }
-                return (tag: tag, dict: dict)
+                if let dict = endpointsByTag[tag],
+                   nonEmptyString(dict["type"]) != nil {
+                    return (tag: tag, dict: dict, isEndpoint: true)
+                }
+                return nil
             }
         } else {
             structure = .singleProtocol
             selectorTag = nil
 
-            let candidates = orderedOutbounds.filter { item in
+            var candidates: [(tag: String, dict: [String: Any], isEndpoint: Bool)] = orderedOutbounds.compactMap { item in
                 guard let type = nonEmptyString(item.dict["type"])?.lowercased(),
                       !utilityOutboundTypes.contains(type) else {
-                    return false
+                    return nil
                 }
                 if detourTargetTags.contains(item.tag) {
-                    return false
+                    return nil
                 }
                 if type == "shadowtls" {
-                    return false
+                    return nil
                 }
-                return true
+                return (tag: item.tag, dict: item.dict, isEndpoint: false)
+            }
+            for endpoint in orderedEndpoints {
+                candidates.append((tag: endpoint.tag, dict: endpoint.dict, isEndpoint: true))
             }
 
             candidateItems = candidates
@@ -136,7 +157,8 @@ enum SingBoxSubscriptionParser {
                 dict: item.dict,
                 outboundJSON: outboundJSON,
                 outboundsByTag: outboundsByTag,
-                isDefault: defaultNodeTag == item.tag
+                isDefault: defaultNodeTag == item.tag,
+                isEndpoint: item.isEndpoint
             )
             parsedNodes.append(node)
         }
@@ -177,7 +199,8 @@ enum SingBoxSubscriptionParser {
         dict: [String: Any],
         outboundJSON: Data,
         outboundsByTag: [String: [String: Any]],
-        isDefault: Bool
+        isDefault: Bool,
+        isEndpoint: Bool
     ) -> SubscriptionNode {
         let rawType = nonEmptyString(dict["type"]) ?? ""
         let lowerType = rawType.lowercased()
@@ -235,6 +258,15 @@ enum SingBoxSubscriptionParser {
                     } else {
                         protocolKind = .vlessOther(detail: "VLESS gRPC")
                     }
+                case "httpupgrade":
+                    if tlsEnabled && !realityEnabled {
+                        protocolKind = .vlessHTTPUpgradeTLS
+                        if resolvedServer == nil || resolvedPort == nil || uuid == nil {
+                            unsupportedDetail = "VLESS HTTPUpgrade TLS 缺少服务器、端口或 UUID 字段"
+                        }
+                    } else {
+                        protocolKind = .vlessOther(detail: "VLESS HTTPUpgrade")
+                    }
                 default:
                     protocolKind = .vlessOther(detail: "VLESS（\(transportType)）")
                 }
@@ -250,7 +282,10 @@ enum SingBoxSubscriptionParser {
                     unsupportedDetail = "未启用 xtls-rprx-vision 流控，请核对 VLESS Reality 配置"
                 }
             } else if tlsEnabled {
-                protocolKind = .vlessOther(detail: "VLESS TLS")
+                protocolKind = .vlessTLSTCP
+                if resolvedServer == nil || resolvedPort == nil || uuid == nil {
+                    unsupportedDetail = "VLESS TCP TLS 缺少服务器、端口或 UUID 字段"
+                }
             } else {
                 protocolKind = .vlessOther(detail: "VLESS")
             }
@@ -318,12 +353,19 @@ enum SingBoxSubscriptionParser {
             }
 
         case "trojan":
-            protocolKind = .trojan
+            switch transportType {
+            case "ws":
+                protocolKind = .trojanWSTLS
+            case "grpc":
+                protocolKind = .trojanGRPCTLS
+            default:
+                protocolKind = .trojan
+            }
             let password = nonEmptyString(dict["password"])
             if let detourTag {
                 unsupportedDetail = "依赖前置代理「\(detourTag)」，暂未支持"
             } else if resolvedServer == nil || resolvedPort == nil || password == nil || !tlsEnabled {
-                unsupportedDetail = "Trojan 缺少服务器、密码或 TLS 配置"
+                unsupportedDetail = "\(protocolKind.displayName) 缺少服务器、密码或 TLS 配置"
             }
 
         case "vmess":
@@ -359,6 +401,72 @@ enum SingBoxSubscriptionParser {
                 unsupportedDetail = "\(protocolKind.displayName) 不支持 insecure、disable_sni、uTLS 或 Reality 参数"
             }
 
+        case "hysteria":
+            protocolKind = .hysteria
+            let auth = nonEmptyString(dict["auth_str"]) ?? nonEmptyString(dict["auth"])
+            if let detourTag {
+                unsupportedDetail = "依赖前置代理「\(detourTag)」，暂未支持"
+            } else if resolvedServer == nil || resolvedPort == nil || auth == nil || !tlsEnabled {
+                unsupportedDetail = "Hysteria 1 缺少服务器、认证凭据或 TLS 配置"
+            }
+
+        case "http":
+            if tlsEnabled {
+                protocolKind = .httpsProxy
+                let username = nonEmptyString(dict["username"])
+                let password = nonEmptyString(dict["password"])
+                if let detourTag {
+                    unsupportedDetail = "依赖前置代理「\(detourTag)」，暂未支持"
+                } else if resolvedServer == nil || resolvedPort == nil || username == nil || password == nil {
+                    unsupportedDetail = "HTTPS Proxy 缺少服务器、端口、用户名或密码配置"
+                }
+            } else {
+                protocolKind = .unsupported(rawType: rawType)
+            }
+
+        case "snell":
+            let version = intValue(dict["version"]) ?? 6
+            protocolKind = .snell(version: version)
+            let psk = nonEmptyString(dict["psk"])
+            if let detourTag {
+                unsupportedDetail = "依赖前置代理「\(detourTag)」，暂未支持"
+            } else if resolvedServer == nil || resolvedPort == nil || psk == nil {
+                unsupportedDetail = "Snell v\(version) 缺少服务器、端口或 PSK 密钥"
+            }
+
+        case "wireguard":
+            if isEndpoint {
+                protocolKind = .wireGuard
+                let privateKey = nonEmptyString(dict["private_key"])
+                let addresses = (dict["address"] as? [Any])?.compactMap { nonEmptyString($0) } ?? []
+                let firstPeer = (dict["peers"] as? [[String: Any]])?.first
+                if resolvedServer == nil {
+                    resolvedServer = nonEmptyString(firstPeer?["address"])
+                }
+                if resolvedPort == nil {
+                    resolvedPort = validPort(intValue(firstPeer?["port"]))
+                }
+                let peerPublicKey = nonEmptyString(firstPeer?["public_key"])
+                if privateKey == nil || addresses.isEmpty || resolvedServer == nil || resolvedPort == nil || peerPublicKey == nil {
+                    unsupportedDetail = "WireGuard 端点缺少私钥、隧道地址或对端公钥配置"
+                }
+            } else {
+                protocolKind = .unsupported(rawType: rawType)
+            }
+
+        case "openvpn-client":
+            if isEndpoint {
+                let ovpnTransport = nonEmptyString(dict["transport"])?.lowercased() ?? "udp"
+                protocolKind = (ovpnTransport == "tcp") ? .openVPNTCP : .openVPNUDP
+                let username = nonEmptyString(dict["username"])
+                let password = nonEmptyString(dict["password"])
+                if resolvedServer == nil || resolvedPort == nil || username == nil || password == nil {
+                    unsupportedDetail = "\(protocolKind.displayName) 缺少服务器、端口、用户名或密码配置"
+                }
+            } else {
+                protocolKind = .unsupported(rawType: rawType)
+            }
+
         default:
             protocolKind = .unsupported(rawType: rawType)
         }
@@ -374,7 +482,8 @@ enum SingBoxSubscriptionParser {
             isDefaultInSubscription: isDefault,
             unsupportedDetail: unsupportedDetail,
             outboundJSON: outboundJSON,
-            detourOutboundJSON: detourOutboundJSON
+            detourOutboundJSON: detourOutboundJSON,
+            isEndpoint: isEndpoint
         )
     }
 

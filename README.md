@@ -23,9 +23,9 @@ sbp=$(wget -qO- https://github.com/ruiange/sing-box-panel/releases/latest/downlo
 | 用途 | TCP | UDP |
 | --- | --- | --- |
 | 后台及订阅 | `9443` | — |
-| 代理节点 | `8443`、`8446–8454` | `8444`、`8445`、`8447`、`8455` |
+| 代理节点 | `8443`、`8446–8454`、`8457–8460`、`8462–8467`、`8469–8470` | `8444`、`8445`、`8447`、`8455`、`8456`、`8461`、`8465`、`8467–8470` |
 
-默认安装会启用 13 种节点协议，后台使用 HTTP。多公网 IP、自定义端口或 HTTPS 的用法见[开发与部署参考](docs/development.md)。
+默认安装会启用 28 种节点协议（主核心 sing-box 负责 22 个节点，6 个辅助服务分别提供 OpenVPN、VLESS XHTTP、Mieru、Juicity、TrustTunnel 与 MASQUE），后台使用 HTTP。多公网 IP、自定义端口或 HTTPS 的用法见[开发与部署参考](docs/development.md)。
 
 ## 手机访问
 
@@ -50,7 +50,7 @@ sbp=$(wget -qO- https://github.com/ruiange/sing-box-panel/releases/latest/downlo
 ## 添加设备并导入订阅
 
 1. 登录后台，打开「设备管理」，点击「新增设备」，填写名称并保存。
-2. 在对应设备行点击「订阅」，选择小火箭（Shadowrocket）、Clash（Clash Meta/Mihomo）、sing-box 或 v2rayN。
+2. 在对应设备行点击「订阅」，选择小火箭（Shadowrocket）、Clash（Clash Meta/Mihomo）、sing-box 或 v2rayN；对于 WireGuard、OpenVPN、TrustTunnel 和 MASQUE，也可在订阅弹窗直接下载对应独立配置文件或复制 `tt://` 深链。
 3. 复制订阅链接，在客户端添加并更新订阅，或用支持扫码的客户端扫描面板二维码。选一个节点连接即可。
 
 公网 IP + HTTP 部署中，面板检测到可用于直连的公网 IPv6 时，订阅弹窗可切换至 IPv6 链接和二维码。公网访问需放行 IPv6 的网页端口，默认为 TCP `9443`。
@@ -99,13 +99,13 @@ sbp=$(curl -qfsSL https://github.com/ruiange/sing-box-panel/releases/latest/down
 sbp=$(wget -qO- https://github.com/ruiange/sing-box-panel/releases/latest/download/install-from-release.sh) && bash -c "$sbp" -- --upgrade
 ```
 
-升级会先备份，再更新并重启服务，保留原密码、配置、设备、订阅和流量数据。期间节点连接可能短暂中断。看到「两个服务均已就绪」后，用 `dsb 1` 确认版本。
+升级会先备份，再更新并重启服务，保留原密码、配置、设备、订阅和流量数据。期间节点连接可能短暂中断。看到「面板与全部多协议节点服务均已就绪」（或单协议模式「两个服务均已就绪」）后，用 `dsb 1` 确认版本。
 
 提示服务未就绪时，先查看状态和最近日志：
 
 ```bash
-systemctl status sing-box-panel.service sing-box-panel-node.service --no-pager -l
-journalctl -u sing-box-panel.service -u sing-box-panel-node.service -n 80 --no-pager
+systemctl status sing-box-panel.service sing-box-panel-node.service 'sing-box-panel-*.service' --no-pager -l
+journalctl -u sing-box-panel.service -u sing-box-panel-node.service -u 'sing-box-panel-*.service' -n 80 --no-pager
 ```
 
 ## 参考资料

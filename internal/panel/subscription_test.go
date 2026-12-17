@@ -27,17 +27,28 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 	profiles.TLSPin = base64.StdEncoding.EncodeToString(make([]byte, 32))
 	profiles.SSBaseKey = "abcdefghijklmnopqrstuv=="
 	profiles.ShadowSSBaseKey = "abcdefghijklmnopqrstuv=="
+	profiles.SnellV5PSK = node.DeriveSharedSecret("test-secret", "snell-v5-psk")
+	profiles.SnellV6PSK = node.DeriveSharedSecret("test-secret", "snell-v6-psk")
+	wgPriv, wgPub, err := node.DeriveX25519KeyPair("test-secret", "wireguard-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles.WireGuardPrivateKey = wgPriv
+	profiles.WireGuardPublicKey = wgPub
 	endpoint := Endpoint{Host: "2001:db8::1", Port: 8443, ServerName: "example.com", PublicKey: base64.RawURLEncoding.EncodeToString([]byte("test-reality-public-key-32-bytes")), ShortID: "0123456789abcdef", Profiles: &profiles}
-	device := store.Device{ID: "device-a", UUID: "840b0ebd-4ea7-4e1e-90d3-b40e45510fb2", Name: "测试 设备 #1"}
+	device := store.Device{ID: "device-a", UUID: "840b0ebd-4ea7-4e1e-90d3-b40e45510fb2", Name: "测试 设备 #1", TunnelSlot: 1}
 
 	shadow := endpoint.shadowrocketLinks(device)
-	if len(shadow) != 13 {
-		t.Fatalf("Shadowrocket count = %d, want 13", len(shadow))
+	if len(shadow) != 22 {
+		t.Fatalf("Shadowrocket count = %d, want 22", len(shadow))
 	}
 	for i, tc := range []struct{ scheme, title string }{
 		{"hysteria2", protocolHy2}, {"vless", ""}, {"tuic", protocolTUIC}, {"anytls", protocolAnyTLS}, {"trojan", protocolTrojan},
 		{"ss", protocolShadow}, {"ss", protocolSS}, {"vmess", protocolVMess}, {"vless", protocolVLESS},
 		{"vless", protocolH2}, {"vless", protocolGRPC}, {"http2", protocolNaive2}, {"http3", protocolNaive3},
+		{"vless", protocolVLESSTLS}, {"trojan", protocolTrojanWS}, {"trojan", protocolTrojanGRPC}, {"vless", protocolVLESSHTTPUpgrade},
+		{"hysteria", protocolHysteria}, {"https", protocolHTTPSProxy}, {"snell", protocolSnellV5}, {"snell", protocolSnellV6},
+		{"wg", protocolWireGuard},
 	} {
 		if !strings.HasPrefix(shadow[i], tc.scheme+"://") {
 			t.Errorf("unexpected Shadowrocket scheme at %d", i)
@@ -68,8 +79,8 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 	}
 
 	v2ray := endpoint.v2rayLinks(device)
-	if len(v2ray) != 15 {
-		t.Fatalf("v2rayN count = %d, want 13 nodes plus 2 ShadowTLS helpers", len(v2ray))
+	if len(v2ray) != 24 {
+		t.Fatalf("v2rayN count = %d, want 22 nodes plus 2 ShadowTLS helpers", len(v2ray))
 	}
 	var chain clientConfig
 	for _, link := range v2ray {
@@ -90,8 +101,8 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 	}
 
 	clash := endpoint.clashConfig(device)["proxies"].([]clientConfig)
-	if len(clash) != 11 {
-		t.Fatalf("Mihomo count = %d, want 11 (no Naive support)", len(clash))
+	if len(clash) != 19 {
+		t.Fatalf("Mihomo count = %d, want 19 (no Naive or Snell v5 support)", len(clash))
 	}
 	if binary := os.Getenv("TEST_MIHOMO_BINARY"); binary != "" {
 		dir := t.TempDir()
@@ -107,9 +118,15 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 			t.Fatalf("mihomo rejected the subscription: %v (%s)", err, output)
 		}
 	}
-	singBox := endpoint.singBoxConfig(device)["outbounds"].([]clientConfig)
-	if len(singBox) != 15 || len(singBox[len(singBox)-1]["outbounds"].([]string)) != 13 {
-		t.Fatal("sing-box did not expose exactly 13 selectable nodes")
+	sbDoc := endpoint.singBoxConfig(device)
+	singBox := sbDoc["outbounds"].([]clientConfig)
+	sbEndpoints := sbDoc["endpoints"].([]clientConfig)
+	if len(singBox) != 23 || len(sbEndpoints) != 1 || len(singBox[len(singBox)-1]["outbounds"].([]string)) != 22 {
+		t.Fatalf("sing-box did not expose exactly 22 selectable nodes (outbounds=%d endpoints=%d)", len(singBox), len(sbEndpoints))
+	}
+	wgConf := endpoint.wireGuardConfig(device)
+	if !strings.Contains(wgConf, "PublicKey = "+profiles.WireGuardPublicKey) || !strings.Contains(wgConf, "Endpoint = [2001:db8::1]:8456") {
+		t.Fatalf("unexpected WireGuard config: %s", wgConf)
 	}
 }
 
@@ -146,6 +163,9 @@ func TestSubscriptionUsesActiveHTTPSDomainForIPNode(t *testing.T) {
 	profiles.TLSPin = base64.StdEncoding.EncodeToString(make([]byte, 32))
 	profiles.SSBaseKey = "abcdefghijklmnopqrstuv=="
 	profiles.ShadowSSBaseKey = "abcdefghijklmnopqrstuv=="
+	profiles.SnellV5PSK = node.DeriveSharedSecret("test-secret", "snell-v5-psk")
+	profiles.SnellV6PSK = node.DeriveSharedSecret("test-secret", "snell-v6-psk")
+	profiles.WireGuardPrivateKey, profiles.WireGuardPublicKey, _ = node.DeriveX25519KeyPair("test-secret", "wireguard-server")
 
 	service := NewService(db, &liveTestNode{}, Config{
 		PublicURL: "http://" + ipHost + ":9443",
@@ -173,9 +193,10 @@ func TestSubscriptionUsesActiveHTTPSDomainForIPNode(t *testing.T) {
 		return w.Body.String()
 	}
 
-	// sing-box: every outbound with a server field must use the configured domain.
+	// sing-box: every outbound with a server field and every WireGuard peer must use the configured domain.
 	var sbDoc struct {
 		Outbounds []map[string]any `json:"outbounds"`
+		Endpoints []map[string]any `json:"endpoints"`
 	}
 	if err := json.Unmarshal([]byte(fetch("sing-box")), &sbDoc); err != nil {
 		t.Fatal(err)
@@ -189,8 +210,15 @@ func TestSubscriptionUsesActiveHTTPSDomainForIPNode(t *testing.T) {
 			}
 		}
 	}
-	if serverCount != 13 {
-		t.Fatalf("sing-box outbound server count = %d, want 13", serverCount)
+	if serverCount != 21 {
+		t.Fatalf("sing-box outbound server count = %d, want 21", serverCount)
+	}
+	if len(sbDoc.Endpoints) != 1 {
+		t.Fatalf("sing-box endpoint count = %d, want 1", len(sbDoc.Endpoints))
+	}
+	wgPeers := sbDoc.Endpoints[0]["peers"].([]any)
+	if wgPeers[0].(map[string]any)["address"] != domain {
+		t.Errorf("sing-box wireguard peer address = %v, want %q", wgPeers[0].(map[string]any)["address"], domain)
 	}
 	if service.cfg.Endpoint.Host != ipHost {
 		t.Fatalf("base Endpoint.Host was mutated to %q", service.cfg.Endpoint.Host)

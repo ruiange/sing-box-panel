@@ -54,6 +54,10 @@ jobs:
           pnpm --dir web install --frozen-lockfile
           pnpm --dir web build
           go test -mod=readonly ./...
+          (cd services/openvpn && go vet -mod=readonly -tags with_gvisor ./...)
+          (cd services/mieru && go vet -mod=readonly ./...)
+          (cd services/juicity && go vet -mod=readonly ./...)
+          (cd services/masque && go vet -mod=readonly -tags with_gvisor ./...)
 
       - name: Build and verify installation package
         run: |
@@ -63,7 +67,7 @@ jobs:
           mkdir -p release-assets "$RUNNER_TEMP/sing-box-package"
           tar -xzf "bin/$archive" -C "$RUNNER_TEMP/sing-box-package"
           test "$("$RUNNER_TEMP/sing-box-package/bin/sing-box-panel" version)" = "$RELEASE_TAG"
-          for script in update.sh deploy/dsb.sh; do
+          for script in install.sh update.sh upgrade.sh repair-node-control.sh deploy/dsb.sh deploy/check-node-restart.sh; do
             bash -n "$RUNNER_TEMP/sing-box-package/$script"
           done
           cp "bin/$archive" "bin/$archive.sha256" release-assets/
@@ -80,10 +84,16 @@ jobs:
             sudo bash "$RUNNER_TEMP/sing-box-package/install.sh" --http --multiprotocol 8.8.8.8 >/dev/null &&
             systemctl is-active --quiet sing-box-panel.service &&
             systemctl is-active --quiet sing-box-panel-node.service &&
+            systemctl is-active --quiet sing-box-panel-xray.service &&
+            systemctl is-active --quiet sing-box-panel-openvpn.service &&
+            systemctl is-active --quiet sing-box-panel-mieru.service &&
+            systemctl is-active --quiet sing-box-panel-juicity.service &&
+            systemctl is-active --quiet sing-box-panel-trusttunnel.service &&
+            systemctl is-active --quiet sing-box-panel-masque.service &&
             test "$(/usr/local/bin/dsb 1)" = "$RELEASE_TAG" &&
             curl --fail --silent --show-error --max-time 5 --output /dev/null http://127.0.0.1:9443/api/auth/session
           ); then
-            sudo journalctl --no-pager -n 150 -u sing-box-panel.service -u sing-box-panel-node.service -u polkit.service
+            sudo journalctl --no-pager -n 150 -u sing-box-panel.service -u sing-box-panel-node.service -u 'sing-box-panel-*.service' -u polkit.service
             exit 1
           fi
 
@@ -237,6 +247,8 @@ jobs:
 
           subprocess.run(["systemctl", "is-active", "--quiet", panel_unit], check=True)
           subprocess.run(["systemctl", "is-active", "--quiet", node_unit], check=True)
+          for aux in ("xray", "openvpn", "mieru", "juicity", "trusttunnel", "masque"):
+              subprocess.run(["systemctl", "is-active", "--quiet", f"sing-box-panel-{aux}.service"], check=True)
           assert initial_panel and invocation(panel_unit) != initial_panel, "panel did not restart"
           if sha256(core.read_bytes()).digest() != initial_core:
               assert initial_node and invocation(node_unit) != initial_node, "new core did not start"
@@ -308,7 +320,7 @@ jobs:
 
       - name: Show upgrade service diagnostics
         if: failure()
-        run: sudo journalctl --no-pager -n 150 -u sing-box-panel.service -u sing-box-panel-node.service -u polkit.service
+        run: sudo journalctl --no-pager -n 150 -u sing-box-panel.service -u sing-box-panel-node.service -u 'sing-box-panel-*.service' -u polkit.service
 
   publish:
     name: Publish GitHub Release

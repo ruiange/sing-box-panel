@@ -1,0 +1,22 @@
+[Unit]
+Description=趣多多流量冠军 · Mieru 辅助节点
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sing-box-panel
+Group=sing-box-panel
+UMask=0077
+WorkingDirectory=/var/lib/sing-box-panel
+ExecStart=/usr/local/bin/sing-box-panel-mieru run -c /var/lib/sing-box-panel/mieru.json
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true

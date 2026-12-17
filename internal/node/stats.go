@@ -22,11 +22,21 @@ type Counters struct {
 	Upload, Download int64
 }
 
+type ServiceSnapshot struct {
+	ServiceID ServiceID
+	StartedAt time.Time
+	ReadAt    time.Time
+	Counters  map[string]Counters
+}
+
 type Snapshot struct {
 	// sing-box reports uptime in whole seconds, so StartedAt is approximate.
 	StartedAt time.Time
 	ReadAt    time.Time
 	Counters  map[string]Counters
+	// Services carries per-service snapshots when multiple backend services are active.
+	// When empty, callers treat StartedAt/ReadAt/Counters as ServiceSingBox.
+	Services []ServiceSnapshot
 }
 
 type startWindow struct {
@@ -59,7 +69,10 @@ func (n *Node) collect(ctx context.Context) (Snapshot, error) {
 
 	requestedAt := time.Now()
 	var response v2raywire.QueryStatsResponse
-	request := &v2raywire.QueryStatsRequest{Patterns: []string{"user>>>" + counterUserPrefix}}
+	request := &v2raywire.QueryStatsRequest{Patterns: []string{
+		"user>>>" + counterUserPrefix,
+		"outbound>>>" + counterWGOutboundPrefix,
+	}}
 	if err := n.conn.Invoke(ctx, statsService+"QueryStats", request, &response); err != nil {
 		return Snapshot{}, fmt.Errorf("读取 sing-box 流量计数: %w", err)
 	}
@@ -78,10 +91,47 @@ func (n *Node) collect(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{
+	primary := ServiceSnapshot{
+		ServiceID: ServiceSingBox,
 		StartedAt: earliest.Add(latest.Sub(earliest) / 2),
 		ReadAt:    readAt,
 		Counters:  counters,
+	}
+	if len(n.aux) == 0 {
+		return Snapshot{
+			StartedAt: primary.StartedAt,
+			ReadAt:    primary.ReadAt,
+			Counters:  primary.Counters,
+		}, nil
+	}
+	services := make([]ServiceSnapshot, 0, 1+len(n.aux))
+	services = append(services, primary)
+	merged := make(map[string]Counters, len(primary.Counters))
+	for id, c := range primary.Counters {
+		merged[id] = c
+	}
+	latestRead := primary.ReadAt
+	for _, rt := range n.aux {
+		auxSnap, err := rt.collect(ctx)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		services = append(services, auxSnap)
+		if auxSnap.ReadAt.After(latestRead) {
+			latestRead = auxSnap.ReadAt
+		}
+		for id, c := range auxSnap.Counters {
+			cur := merged[id]
+			cur.Upload += c.Upload
+			cur.Download += c.Download
+			merged[id] = cur
+		}
+	}
+	return Snapshot{
+		StartedAt: primary.StartedAt,
+		ReadAt:    latestRead,
+		Counters:  merged,
+		Services:  services,
 	}, nil
 }
 
@@ -90,7 +140,11 @@ func parseCounters(stats []*v2raywire.Stat) (map[string]Counters, error) {
 	seen := make(map[string]bool)
 	for _, stat := range stats {
 		name := stat.GetName()
-		suffix, ok := strings.CutPrefix(name, "user>>>"+counterUserPrefix)
+		var suffix string
+		var ok bool
+		if suffix, ok = strings.CutPrefix(name, "user>>>"+counterUserPrefix); !ok {
+			suffix, ok = strings.CutPrefix(name, "outbound>>>"+counterWGOutboundPrefix)
+		}
 		if !ok {
 			continue
 		}
@@ -108,9 +162,9 @@ func parseCounters(stats []*v2raywire.Stat) (map[string]Counters, error) {
 		seen[name] = true
 		current := counters[id]
 		if direction == "uplink" {
-			current.Upload = value
+			current.Upload += value
 		} else {
-			current.Download = value
+			current.Download += value
 		}
 		counters[id] = current
 	}

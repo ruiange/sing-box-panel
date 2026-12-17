@@ -17,6 +17,16 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
     case anyTLS
     case naiveHTTP2
     case naiveHTTP3
+    case wireGuard
+    case vlessTLSTCP
+    case trojanWSTLS
+    case trojanGRPCTLS
+    case vlessHTTPUpgradeTLS
+    case hysteria
+    case httpsProxy
+    case snell(version: Int)
+    case openVPNUDP
+    case openVPNTCP
     case unsupported(rawType: String)
 
     var isSupported: Bool {
@@ -34,7 +44,17 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
              .vlessGRPCReality,
              .anyTLS,
              .naiveHTTP2,
-             .naiveHTTP3:
+             .naiveHTTP3,
+             .wireGuard,
+             .vlessTLSTCP,
+             .trojanWSTLS,
+             .trojanGRPCTLS,
+             .vlessHTTPUpgradeTLS,
+             .hysteria,
+             .httpsProxy,
+             .snell,
+             .openVPNUDP,
+             .openVPNTCP:
             return true
         case .chainedShadowsocks, .vlessOther, .unsupported:
             return false
@@ -78,6 +98,26 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
             return "Naive HTTP/2"
         case .naiveHTTP3:
             return "Naive HTTP/3"
+        case .wireGuard:
+            return "WireGuard"
+        case .vlessTLSTCP:
+            return "VLESS TCP TLS"
+        case .trojanWSTLS:
+            return "Trojan WebSocket TLS"
+        case .trojanGRPCTLS:
+            return "Trojan gRPC TLS"
+        case .vlessHTTPUpgradeTLS:
+            return "VLESS HTTPUpgrade TLS"
+        case .hysteria:
+            return "Hysteria 1"
+        case .httpsProxy:
+            return "HTTPS Proxy"
+        case .snell(let version):
+            return "Snell v\(version)"
+        case .openVPNUDP:
+            return "OpenVPN UDP"
+        case .openVPNTCP:
+            return "OpenVPN TCP"
         case .unsupported(let rawType):
             return rawType.isEmpty ? "未知协议" : rawType
         }
@@ -113,6 +153,26 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
             return "Naive HTTP/2"
         case .naiveHTTP3:
             return "Naive HTTP/3"
+        case .wireGuard:
+            return "WireGuard"
+        case .vlessTLSTCP:
+            return "VLESS TCP TLS"
+        case .trojanWSTLS:
+            return "Trojan WS TLS"
+        case .trojanGRPCTLS:
+            return "Trojan gRPC TLS"
+        case .vlessHTTPUpgradeTLS:
+            return "VLESS HTTPUpgrade"
+        case .hysteria:
+            return "Hysteria 1"
+        case .httpsProxy:
+            return "HTTPS Proxy"
+        case .snell(let version):
+            return "Snell v\(version)"
+        case .openVPNUDP:
+            return "OpenVPN UDP"
+        case .openVPNTCP:
+            return "OpenVPN TCP"
         default:
             return displayName
         }
@@ -133,7 +193,17 @@ enum NodeProtocolKind: Equatable, Hashable, Codable, Sendable {
              .vlessGRPCReality,
              .anyTLS,
              .naiveHTTP2,
-             .naiveHTTP3:
+             .naiveHTTP3,
+             .wireGuard,
+             .vlessTLSTCP,
+             .trojanWSTLS,
+             .trojanGRPCTLS,
+             .vlessHTTPUpgradeTLS,
+             .hysteria,
+             .httpsProxy,
+             .snell,
+             .openVPNUDP,
+             .openVPNTCP:
             return nil
         case .chainedShadowsocks(let reason):
             return reason
@@ -171,6 +241,35 @@ struct SubscriptionNode: Identifiable, Equatable, Sendable {
     let unsupportedDetail: String?
     let outboundJSON: Data
     let detourOutboundJSON: Data?
+    let isEndpoint: Bool
+
+    init(
+        id: String,
+        tag: String,
+        protocolKind: NodeProtocolKind,
+        rawType: String,
+        server: String?,
+        serverPort: Int?,
+        detourTag: String?,
+        isDefaultInSubscription: Bool,
+        unsupportedDetail: String?,
+        outboundJSON: Data,
+        detourOutboundJSON: Data?,
+        isEndpoint: Bool = false
+    ) {
+        self.id = id
+        self.tag = tag
+        self.protocolKind = protocolKind
+        self.rawType = rawType
+        self.server = server
+        self.serverPort = serverPort
+        self.detourTag = detourTag
+        self.isDefaultInSubscription = isDefaultInSubscription
+        self.unsupportedDetail = unsupportedDetail
+        self.outboundJSON = outboundJSON
+        self.detourOutboundJSON = detourOutboundJSON
+        self.isEndpoint = isEndpoint
+    }
 
     var isSupported: Bool {
         protocolKind.isSupported && unsupportedDetail == nil

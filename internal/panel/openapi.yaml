@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 趣多多流量冠军
-  version: 0.1.16
+  version: 0.1.17
   description: 服务器状态、单节点设备、订阅、流量统计与面板设置。管理接口的 code 为 0 时表示成功，错误时使用 HTTP 状态码且 data 为 null。
 security:
   - session: []
@@ -292,7 +292,28 @@ paths:
       - name: format
         in: path
         required: true
-        schema: { type: string, enum: [v2ray, shadowrocket, clash, sing-box] }
+        description: |
+          订阅或独立配置文件格式：
+          - `v2ray` / `shadowrocket` / `clash` / `sing-box`：主流多协议代理订阅格式。
+          - `wireguard`：标准 WireGuard 客户端 `.conf` 配置。
+          - `openvpn-udp` / `openvpn-tcp`：OpenVPN 专用 `.ovpn` 配置（内嵌独立 CA 证书与 tls-crypt 密钥）。
+          - `trusttunnel` / `trusttunnel-h3`：TrustTunnel 客户端 `.toml` 配置（HTTP/2 或 HTTP/3）。
+          - `trusttunnel-uri`：TrustTunnel `tt://` 深链文本。
+          - `masque`：MASQUE（RFC 9298 CONNECT-UDP / RFC 9484 CONNECT-IP）客户端参数 JSON。
+        schema:
+          type: string
+          enum:
+            - v2ray
+            - shadowrocket
+            - clash
+            - sing-box
+            - wireguard
+            - openvpn-udp
+            - openvpn-tcp
+            - trusttunnel
+            - trusttunnel-h3
+            - trusttunnel-uri
+            - masque
     get:
       summary: 下载指定格式的订阅文件
       security: []
@@ -522,6 +543,17 @@ components:
                       - required: [at]
                         properties:
                           at: { type: string, format: date-time }
+    SubscriptionDownload:
+      type: object
+      required: [format, label, url]
+      properties:
+        format:
+          type: string
+          enum: [wireguard, openvpn-udp, openvpn-tcp, trusttunnel, trusttunnel-h3, trusttunnel-uri, masque]
+        label: { type: string, example: WireGuard 配置文件 }
+        filename: { type: string, example: wireguard.conf }
+        url: { type: string, format: uri }
+        ipv6Url: { type: string, format: uri }
   responses:
     SiteSettings:
       description: 当前网站标题
@@ -588,6 +620,10 @@ components:
                         type: string
                         format: uri
                         description: 仅在默认链接之外有可用的 IPv6 直连入口时返回，与默认链接共用同一订阅令牌。
+                      downloads:
+                        type: array
+                        description: 多协议模式下提供的独立客户端配置文件或深链下载地址（如 WireGuard、OpenVPN、TrustTunnel、MASQUE）。
+                        items: { $ref: '#/components/schemas/SubscriptionDownload' }
     SubscriptionFile:
       description: 客户端可直接导入的原始文件
       content:

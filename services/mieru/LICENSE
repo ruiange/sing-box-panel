@@ -1,0 +1,11 @@
+sing-box-panel-mieru (Companion Service)
+
+This isolated Go module (github.com/ruiange/sing-box-panel/services/mieru)
+is built and distributed as a separate standalone binary (`sing-box-panel-mieru`)
+and is NOT imported by the main `sing-box-panel` Go module.
+
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+Reason: Links `github.com/enfein/mieru/v3` (GPL-3.0).
+
+Full GPL-3.0 text is distributed alongside release artifacts and at:
+https://www.gnu.org/licenses/gpl-3.0.txt

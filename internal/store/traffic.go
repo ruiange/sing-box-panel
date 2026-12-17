@@ -47,7 +47,17 @@ type Traffic struct {
 	Devices         []DeviceUsage `json:"devices"`
 }
 
-const generationTolerance = 2 * time.Second
+const (
+	generationTolerance = 2 * time.Second
+	DefaultServiceID    = "sing-box"
+)
+
+type ServiceTrafficSnapshot struct {
+	ServiceID   string
+	CollectedAt time.Time
+	StartedAt   time.Time
+	Counters    map[string]Counters
+}
 
 // RecordTraffic assigns byte deltas to the local day and hour of collection.
 // The cursor and both totals are committed together so retries cannot count
@@ -58,8 +68,29 @@ func (s *Store) RecordTraffic(ctx context.Context, collectedAt, startedAt time.T
 
 // RecordTrafficWithActivity also saves timestamps measured by the live sampler.
 func (s *Store) RecordTrafficWithActivity(ctx context.Context, collectedAt, startedAt time.Time, counters map[string]Counters, zone *time.Location, activity map[string]time.Time) error {
-	if zone == nil || collectedAt.IsZero() || startedAt.IsZero() || startedAt.After(collectedAt.Add(generationTolerance)) {
+	return s.RecordMultiServiceTrafficWithActivity(ctx, []ServiceTrafficSnapshot{{
+		ServiceID:   DefaultServiceID,
+		CollectedAt: collectedAt,
+		StartedAt:   startedAt,
+		Counters:    counters,
+	}}, zone, activity)
+}
+
+// RecordMultiServiceTrafficWithActivity atomically applies independent counter
+// generations from one or more protocol services without letting a restart of
+// one service reset another service's cursor.
+func (s *Store) RecordMultiServiceTrafficWithActivity(ctx context.Context, snapshots []ServiceTrafficSnapshot, zone *time.Location, activity map[string]time.Time) error {
+	if zone == nil || len(snapshots) == 0 {
 		return errors.New("invalid traffic snapshot timestamps or time zone")
+	}
+	var latestCollection time.Time
+	for _, snap := range snapshots {
+		if snap.ServiceID == "" || snap.CollectedAt.IsZero() || snap.StartedAt.IsZero() || snap.StartedAt.After(snap.CollectedAt.Add(generationTolerance)) {
+			return errors.New("invalid traffic snapshot timestamps or time zone")
+		}
+		if snap.CollectedAt.After(latestCollection) {
+			latestCollection = snap.CollectedAt
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -67,41 +98,93 @@ func (s *Store) RecordTrafficWithActivity(ctx context.Context, collectedAt, star
 	}
 	defer tx.Rollback()
 
-	previousStart, previousCollection, err := readCollectorState(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if previousCollection != nil && !collectedAt.After(*previousCollection) {
-		return nil
+	local := latestCollection.In(zone)
+	var (
+		hourRecorded bool
+		hour         time.Time
+		anyRecorded  bool
+		maxCollected time.Time
+		defaultStart *time.Time
+	)
+
+	for _, snap := range snapshots {
+		previousStart, previousCollection, err := readServiceCollectorState(ctx, tx, snap.ServiceID)
+		if err != nil {
+			return err
+		}
+		if previousCollection != nil && !snap.CollectedAt.After(*previousCollection) {
+			continue
+		}
+		anyRecorded = true
+		if !hourRecorded {
+			hour, err = recordObservedHour(ctx, tx, local)
+			if err != nil {
+				return err
+			}
+			hourRecorded = true
+		}
+
+		startedAt := snap.StartedAt
+		// Uptime is estimated to whole seconds; keep the first estimate for the
+		// current generation so tolerance does not drift over time.
+		if previousStart == nil || startedAt.Sub(*previousStart).Abs() > generationTolerance {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM service_traffic_cursor WHERE service_id = ?", snap.ServiceID); err != nil {
+				return err
+			}
+			if snap.ServiceID == DefaultServiceID {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM traffic_cursor"); err != nil {
+					return err
+				}
+			}
+		} else {
+			startedAt = *previousStart
+		}
+
+		snapLocal := snap.CollectedAt.In(zone)
+		snapDay := snapLocal.Format(time.DateOnly)
+		snapHour := hour
+		if !hour.IsZero() {
+			snapHour = hourStart(snapLocal)
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO traffic_observed_hours(hour_start) VALUES (?)", snapHour.Unix()); err != nil {
+				return err
+			}
+		}
+		for id, current := range snap.Counters {
+			if err := applyServiceCounter(ctx, tx, snap.ServiceID, id, snapDay, snapHour, current); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO service_collector_state(service_id, started_at, collected_at) VALUES (?, ?, ?)
+			ON CONFLICT(service_id) DO UPDATE SET started_at = excluded.started_at, collected_at = excluded.collected_at
+		`, snap.ServiceID, startedAt.UTC().Format(time.RFC3339Nano), snap.CollectedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		if snap.CollectedAt.After(maxCollected) {
+			maxCollected = snap.CollectedAt
+		}
+		if snap.ServiceID == DefaultServiceID {
+			copyStart := startedAt
+			defaultStart = &copyStart
+		}
 	}
 
-	// Uptime is estimated to whole seconds; keep the first estimate for the
-	// current generation so tolerance does not drift over time.
-	if previousStart == nil || startedAt.Sub(*previousStart).Abs() > generationTolerance {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM traffic_cursor"); err != nil {
+	if !anyRecorded {
+		return nil
+	}
+	if err := recordDeviceActivity(ctx, tx, maxCollected, activity); err != nil {
+		return err
+	}
+	if defaultStart != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE collector_state SET started_at = ?, collected_at = ? WHERE id = 1",
+			defaultStart.UTC().Format(time.RFC3339Nano), maxCollected.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	} else {
-		startedAt = *previousStart
-	}
-
-	local := collectedAt.In(zone)
-	hour, err := recordObservedHour(ctx, tx, local)
-	if err != nil {
-		return err
-	}
-	day := local.Format(time.DateOnly)
-	for id, current := range counters {
-		if err := applyCounter(ctx, tx, id, day, hour, current); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE collector_state SET collected_at = ? WHERE id = 1",
+			maxCollected.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
-	}
-	if err := recordDeviceActivity(ctx, tx, collectedAt, activity); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE collector_state SET started_at = ?, collected_at = ? WHERE id = 1",
-		startedAt.UTC().Format(time.RFC3339Nano), collectedAt.UTC().Format(time.RFC3339Nano)); err != nil {
-		return err
 	}
 	return tx.Commit()
 }
@@ -171,13 +254,13 @@ func hourStart(local time.Time) time.Time {
 	return start
 }
 
-func applyCounter(ctx context.Context, tx *sql.Tx, id, day string, hour time.Time, current Counters) error {
+func applyServiceCounter(ctx context.Context, tx *sql.Tx, serviceID, id, day string, hour time.Time, current Counters) error {
 	var previous Counters
 	err := tx.QueryRowContext(ctx, `
 		SELECT COALESCE(c.upload, 0), COALESCE(c.download, 0)
-		FROM devices d LEFT JOIN traffic_cursor c ON c.device_id = d.id
+		FROM devices d LEFT JOIN service_traffic_cursor c ON c.device_id = d.id AND c.service_id = ?
 		WHERE d.id = ?
-	`, id).Scan(&previous.Upload, &previous.Download)
+	`, serviceID, id).Scan(&previous.Upload, &previous.Download)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -213,11 +296,21 @@ func applyCounter(ctx context.Context, tx *sql.Tx, id, day string, hour time.Tim
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO traffic_cursor(device_id, upload, download) VALUES (?, ?, ?)
-		ON CONFLICT(device_id) DO UPDATE SET upload = excluded.upload, download = excluded.download
-	`, id, current.Upload, current.Download)
-	return err
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO service_traffic_cursor(service_id, device_id, upload, download) VALUES (?, ?, ?, ?)
+		ON CONFLICT(service_id, device_id) DO UPDATE SET upload = excluded.upload, download = excluded.download
+	`, serviceID, id, current.Upload, current.Download); err != nil {
+		return err
+	}
+	if serviceID == DefaultServiceID {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO traffic_cursor(device_id, upload, download) VALUES (?, ?, ?)
+			ON CONFLICT(device_id) DO UPDATE SET upload = excluded.upload, download = excluded.download
+		`, id, current.Upload, current.Download); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func counterDelta(previous, current int64) int64 {
@@ -227,14 +320,21 @@ func counterDelta(previous, current int64) int64 {
 	return current - previous
 }
 
-// ResetTrafficBaseline starts a fresh counter generation after a confirmed
-// reload without changing previously recorded usage or the last collection time.
+// ResetTrafficBaseline starts a fresh counter generation for all services after
+// a confirmed reload without changing previously recorded usage or the last
+// collection time.
 func (s *Store) ResetTrafficBaseline(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM service_traffic_cursor"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE service_collector_state SET started_at = NULL"); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM traffic_cursor"); err != nil {
 		return err
 	}
@@ -242,6 +342,52 @@ func (s *Store) ResetTrafficBaseline(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ResetServiceTrafficBaseline resets only the specified service baselines.
+func (s *Store) ResetServiceTrafficBaseline(ctx context.Context, serviceIDs []string) error {
+	if len(serviceIDs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, serviceID := range serviceIDs {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM service_traffic_cursor WHERE service_id = ?", serviceID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE service_collector_state SET started_at = NULL WHERE service_id = ?", serviceID); err != nil {
+			return err
+		}
+		if serviceID == DefaultServiceID {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM traffic_cursor"); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE collector_state SET started_at = NULL WHERE id = 1"); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func readServiceCollectorState(ctx context.Context, tx *sql.Tx, serviceID string) (startedAt, collectedAt *time.Time, err error) {
+	var start, collection sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT started_at, collected_at FROM service_collector_state WHERE service_id = ?", serviceID).Scan(&start, &collection)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	startedAt, err = parseOptionalTime(start)
+	if err != nil {
+		return nil, nil, err
+	}
+	collectedAt, err = parseOptionalTime(collection)
+	return
 }
 
 func readCollectorState(ctx context.Context, tx *sql.Tx) (startedAt, collectedAt *time.Time, err error) {

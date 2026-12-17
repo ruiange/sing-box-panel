@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 const (
@@ -84,6 +85,11 @@ func observedConnections(events []*connectionwire.ConnectionEvent) []ObservedCon
 		}
 		connection := event.GetConnection()
 		deviceID, isDevice := strings.CutPrefix(connection.GetUser(), counterUserPrefix)
+		if !isDevice {
+			if outbound := connectionOutboundTag(connection); outbound != "" {
+				deviceID, isDevice = strings.CutPrefix(outbound, counterWGOutboundPrefix)
+			}
+		}
 		if !isDevice || !deviceIDPattern.MatchString(deviceID) || connection.GetDestination() == "" || connection.GetCreatedAt() <= 0 {
 			continue
 		}
@@ -100,4 +106,34 @@ func observedConnections(events []*connectionwire.ConnectionEvent) []ObservedCon
 		})
 	}
 	return observed
+}
+
+// connectionOutboundTag extracts field 19 (`string outbound = 19;` in sing-box's
+// daemon.Connection protobuf) from unknown fields so WireGuard connections
+// routed to per-device direct outbounds are attributed without regenerating pb.go.
+func connectionOutboundTag(connection *connectionwire.Connection) string {
+	if connection == nil {
+		return ""
+	}
+	raw := connection.ProtoReflect().GetUnknown()
+	for len(raw) > 0 {
+		num, typ, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return ""
+		}
+		raw = raw[n:]
+		if num == 19 && typ == protowire.BytesType {
+			value, m := protowire.ConsumeString(raw)
+			if m < 0 {
+				return ""
+			}
+			return value
+		}
+		m := protowire.ConsumeFieldValue(num, typ, raw)
+		if m < 0 {
+			return ""
+		}
+		raw = raw[m:]
+	}
+	return ""
 }

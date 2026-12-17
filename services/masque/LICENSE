@@ -1,0 +1,11 @@
+sing-box-panel-masque (Companion Service)
+
+This isolated Go module (github.com/ruiange/sing-box-panel/services/masque)
+is built and distributed as a separate standalone binary (`sing-box-panel-masque`)
+and is NOT imported by the main `sing-box-panel` Go module.
+
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+Reason: Links `github.com/sagernet/sing-tun` (GPL-3.0) and `github.com/quic-go/quic-go` (MIT).
+
+Full GPL-3.0 text is distributed alongside release artifacts and at:
+https://www.gnu.org/licenses/gpl-3.0.txt

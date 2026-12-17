@@ -23,6 +23,7 @@ const (
 type Node struct {
 	cfg  Config
 	conn *grpc.ClientConn
+	aux  []*auxiliaryRuntime
 	mu   sync.Mutex
 }
 
@@ -39,11 +40,20 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Node{cfg: cfg, conn: conn}, nil
+	n := &Node{cfg: cfg, conn: conn}
+	if err := n.initAuxiliary(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return n, nil
 }
 
 func (n *Node) Close() error {
-	return n.conn.Close()
+	err := n.conn.Close()
+	for _, rt := range n.aux {
+		err = errors.Join(err, rt.close())
+	}
+	return err
 }
 
 func (n *Node) Collect(ctx context.Context) (Snapshot, error) {
@@ -68,51 +78,176 @@ func (n *Node) Apply(ctx context.Context, devices []Device) (reloaded bool, err 
 		return false, err
 	}
 	previous, probeErr := n.probe(ctx)
-	if bytes.Equal(old, payload) && probeErr == nil {
+	primaryNeedsReload := !bytes.Equal(old, payload) || probeErr != nil
+
+	type auxPlan struct {
+		rt          *auxiliaryRuntime
+		bundle      renderedBundle
+		saved       savedBundle
+		previous    startWindow
+		needsReload bool
+		written     bool
+		reloaded    bool
+	}
+	plans := make([]*auxPlan, 0, len(n.aux))
+	anyAuxNeedsReload := false
+	for _, rt := range n.aux {
+		bundle, err := renderAuxiliaryBundle(n.cfg, rt.cfg, devices)
+		if err != nil {
+			return false, err
+		}
+		saved, equal, err := readBundle(rt.cfg.ConfigPath, bundle)
+		if err != nil {
+			return false, err
+		}
+		prevWin, pErr := rt.probe(ctx)
+		needs := !equal || pErr != nil
+		if needs {
+			anyAuxNeedsReload = true
+		}
+		plans = append(plans, &auxPlan{
+			rt:          rt,
+			bundle:      bundle,
+			saved:       saved,
+			previous:    prevWin,
+			needsReload: needs,
+		})
+	}
+	if !primaryNeedsReload && !anyAuxNeedsReload {
 		return false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 
-	tempPath, err := prepareFile(n.cfg.ConfigPath, payload, 0600)
-	if err != nil {
-		return false, err
+	// Pre-flight validate EVERY modified/unhealthy service before mutating any live file.
+	var primaryTemp string
+	if primaryNeedsReload {
+		primaryTemp, err = prepareFile(n.cfg.ConfigPath, payload, 0600)
+		if err != nil {
+			return false, err
+		}
+		defer os.Remove(primaryTemp)
+		if err := runCommand(ctx, n.cfg.BinaryPath, "check", "-c", primaryTemp); err != nil {
+			return false, fmt.Errorf("sing-box 配置校验失败: %w", err)
+		}
 	}
-	defer os.Remove(tempPath)
-	if err := runCommand(ctx, n.cfg.BinaryPath, "check", "-c", tempPath); err != nil {
-		return false, fmt.Errorf("sing-box 配置校验失败: %w", err)
+	for _, plan := range plans {
+		if !plan.needsReload {
+			continue
+		}
+		if err := plan.rt.validateBundle(ctx, plan.bundle); err != nil {
+			return false, err
+		}
 	}
 
-	// Keep at least one uptime tick between a newly started old service and
-	// its replacement so their start windows do not overlap after a reload.
-	if err := waitUntil(ctx, previous.latest.Add(1250*time.Millisecond)); err != nil {
-		return false, err
+	// Wait for uptime tick separation for whole-second uptime services.
+	var waitTarget time.Time
+	if primaryNeedsReload && !previous.latest.IsZero() {
+		waitTarget = previous.latest.Add(1250 * time.Millisecond)
 	}
-	if err := os.Rename(tempPath, n.cfg.ConfigPath); err != nil {
-		return false, fmt.Errorf("写入节点配置: %w", err)
+	for _, plan := range plans {
+		if plan.needsReload && plan.rt.cfg.ID == ServiceXray && !plan.previous.latest.IsZero() {
+			if candidate := plan.previous.latest.Add(1250 * time.Millisecond); candidate.After(waitTarget) {
+				waitTarget = candidate
+			}
+		}
 	}
-	if err := syncContainingDir(n.cfg.ConfigPath); err != nil {
-		return false, errors.Join(fmt.Errorf("同步节点配置: %w", err), restoreFile(n.cfg.ConfigPath, old, oldMode))
+	if !waitTarget.IsZero() {
+		if err := waitUntil(ctx, waitTarget); err != nil {
+			return false, err
+		}
 	}
-	if err := n.reload(ctx, previous.latest); err != nil {
-		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout+healthTimeout+3*time.Second)
+
+	var (
+		primaryWritten  bool
+		primaryReloaded bool
+		applyErr        error
+	)
+	if primaryNeedsReload {
+		if err := os.Rename(primaryTemp, n.cfg.ConfigPath); err != nil {
+			return false, fmt.Errorf("写入节点配置: %w", err)
+		}
+		primaryWritten = true
+		if err := syncContainingDir(n.cfg.ConfigPath); err != nil {
+			return false, errors.Join(fmt.Errorf("同步节点配置: %w", err), restoreFile(n.cfg.ConfigPath, old, oldMode))
+		}
+		if err := n.reload(ctx, previous.latest); err != nil {
+			applyErr = fmt.Errorf("sing-box 应用配置失败: %w", err)
+		} else {
+			primaryReloaded = true
+		}
+	}
+
+	if applyErr == nil {
+		for _, plan := range plans {
+			if !plan.needsReload {
+				continue
+			}
+			if err := writeBundle(plan.rt.cfg.ConfigPath, plan.bundle); err != nil {
+				applyErr = fmt.Errorf("写入辅助服务 %s 配置失败: %w", plan.rt.cfg.ID, err)
+				break
+			}
+			plan.written = true
+			if err := plan.rt.reload(ctx, plan.previous.latest); err != nil {
+				applyErr = fmt.Errorf("辅助服务 %s 应用配置失败: %w", plan.rt.cfg.ID, err)
+				break
+			}
+			plan.reloaded = true
+		}
+	}
+
+	if applyErr != nil {
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout+healthTimeout+10*time.Second)
 		defer cancel()
-		reloadErr := fmt.Errorf("sing-box 应用配置失败: %w", err)
-		if err := restoreFile(n.cfg.ConfigPath, old, oldMode); err != nil {
-			return false, errors.Join(reloadErr, fmt.Errorf("恢复 sing-box 配置失败: %w", err))
+		var rollbackErr error
+		anyRecovered := primaryReloaded
+		for _, plan := range plans {
+			if plan.reloaded {
+				anyRecovered = true
+			}
+			if !plan.written {
+				continue
+			}
+			if err := restoreBundle(plan.rt.cfg.ConfigPath, plan.saved); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("恢复辅助服务 %s 配置失败: %w", plan.rt.cfg.ID, err))
+				continue
+			}
+			hasOld := false
+			for _, f := range plan.saved.files {
+				if f.data != nil {
+					hasOld = true
+					break
+				}
+			}
+			if !hasOld {
+				continue
+			}
+			cur, _ := plan.rt.probe(recovery)
+			if plan.rt.cfg.ID == ServiceXray && !cur.latest.IsZero() {
+				_ = waitUntil(recovery, cur.latest.Add(1250*time.Millisecond))
+			}
+			if err := plan.rt.reload(recovery, cur.latest); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("重新启用辅助服务 %s 旧配置失败: %w", plan.rt.cfg.ID, err))
+			} else {
+				anyRecovered = true
+			}
 		}
-		if old == nil {
-			return false, reloadErr
+		if primaryWritten {
+			if err := restoreFile(n.cfg.ConfigPath, old, oldMode); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("恢复 sing-box 配置失败: %w", err))
+			} else if old != nil {
+				current, _ := n.probe(recovery)
+				if err := waitUntil(recovery, current.latest.Add(1250*time.Millisecond)); err != nil {
+					rollbackErr = errors.Join(rollbackErr, err)
+				} else if err := n.reload(recovery, current.latest); err != nil {
+					rollbackErr = errors.Join(rollbackErr, fmt.Errorf("重新启用旧配置失败: %w", err))
+				} else {
+					anyRecovered = true
+				}
+			}
 		}
-		current, _ := n.probe(recovery)
-		if err := waitUntil(recovery, current.latest.Add(1250*time.Millisecond)); err != nil {
-			return false, errors.Join(reloadErr, err)
-		}
-		if err := n.reload(recovery, current.latest); err != nil {
-			return false, errors.Join(reloadErr, fmt.Errorf("重新启用旧配置失败: %w", err))
-		}
-		return true, reloadErr
+		return anyRecovered, errors.Join(applyErr, rollbackErr)
 	}
 	return true, nil
 }
