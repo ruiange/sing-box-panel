@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 趣多多流量冠军
-  version: 0.1.15
+  version: 0.1.16
   description: 服务器状态、单节点设备、订阅、流量统计与面板设置。管理接口的 code 为 0 时表示成功，错误时使用 HTTP 状态码且 data 为 null。
 security:
   - session: []
@@ -208,19 +208,28 @@ paths:
         - name: format
           in: query
           schema: { type: string, enum: [v2ray, shadowrocket, clash, sing-box] }
+        - name: address
+          in: query
+          description: 省略时使用默认订阅链接。指定 ipv6 时使用订阅接口返回的 IPv6 直连链接。
+          schema: { type: string, enum: [ipv6] }
       responses:
         '200':
           description: 包含订阅 URL 的二维码
           content:
             image/png:
               schema: { type: string, format: binary }
+        '400':
+          description: 查询参数无效或设备订阅没有单独的 IPv6 直连链接
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         default: { $ref: '#/components/responses/Error' }
   /api/devices/{id}/rotate-subscription:
     parameters:
       - $ref: '#/components/parameters/DeviceID'
     post:
       summary: 轮换订阅令牌并作废旧地址
-      description: 已经导入客户端的代理凭据仍可使用。停用设备可撤销该设备的接入权限。
+      description: 默认链接与 IPv6 直连链接共用新令牌。已经导入客户端的代理凭据仍可使用。停用设备可撤销该设备的接入权限。
       responses:
         '200': { $ref: '#/components/responses/Subscription' }
         default: { $ref: '#/components/responses/Error' }
@@ -575,6 +584,10 @@ components:
                     required: [url]
                     properties:
                       url: { type: string, format: uri }
+                      ipv6Url:
+                        type: string
+                        format: uri
+                        description: 仅在默认链接之外有可用的 IPv6 直连入口时返回，与默认链接共用同一订阅令牌。
     SubscriptionFile:
       description: 客户端可直接导入的原始文件
       content:

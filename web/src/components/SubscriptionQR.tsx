@@ -1,16 +1,17 @@
 import { QrcodeOutlined } from '@ant-design/icons'
 import { Alert, Button, Flex, Spin, theme, Typography } from 'antd'
 import { useEffect, useState } from 'react'
-import { APIError, errorMessage, fetchSubscriptionQR, type SubscriptionFormat } from '../api'
+import { APIError, errorMessage, fetchSubscriptionQR, type SubscriptionAddress, type SubscriptionFormat } from '../api'
 
 interface SubscriptionQRProps {
   deviceId: string
   format: SubscriptionFormat
   formatName: string
+  address: SubscriptionAddress
   onExpired: () => void
 }
 
-export default function SubscriptionQR({ deviceId, format, formatName, onExpired }: SubscriptionQRProps) {
+export default function SubscriptionQR({ deviceId, format, formatName, address, onExpired }: SubscriptionQRProps) {
   const { token } = theme.useToken()
   const [attempt, setAttempt] = useState(0)
   const [image, setImage] = useState('')
@@ -26,7 +27,7 @@ export default function SubscriptionQR({ deviceId, format, formatName, onExpired
       setError('')
       setImage('')
       try {
-        const png = await fetchSubscriptionQR(deviceId, format, controller.signal)
+        const png = await fetchSubscriptionQR(deviceId, format, controller.signal, address)
         if (controller.signal.aborted) return
         objectURL = URL.createObjectURL(png)
         setImage(objectURL)
@@ -44,7 +45,7 @@ export default function SubscriptionQR({ deviceId, format, formatName, onExpired
       controller.abort()
       if (objectURL) URL.revokeObjectURL(objectURL)
     }
-  }, [attempt, deviceId, format, onExpired])
+  }, [address, attempt, deviceId, format, onExpired])
 
   return (
     <section aria-label="订阅二维码" aria-busy={busy}>

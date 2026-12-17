@@ -1,6 +1,7 @@
 import { App as AntApp, ConfigProvider, type ThemeConfig } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import App from './App'
+import type { PanelSession } from './usePanelSession'
 import 'antd/dist/reset.css'
 import './style.css'
 
@@ -19,10 +20,10 @@ const theme: ThemeConfig = {
   },
 }
 
-export default function DesktopPanel() {
+export default function DesktopPanel({ session }: { session: PanelSession }) {
   return (
     <ConfigProvider locale={zhCN} theme={theme}>
-      <AntApp><App /></AntApp>
+      <AntApp><App session={session} /></AntApp>
     </ConfigProvider>
   )
 }

@@ -26,6 +26,55 @@ type Endpoint struct {
 	Profiles                             *node.Profiles
 }
 
+type subscriptionLinks struct {
+	URL     string `json:"url"`
+	IPv6URL string `json:"ipv6Url,omitempty"`
+}
+
+func (s *Service) subscriptionLinks(token string) subscriptionLinks {
+	path := "/sub/" + token
+	primary := s.publicURL()
+	links := subscriptionLinks{URL: primary + path}
+	if ipv6 := s.cfg.subscriptionIPv6Origin(ipv6RouteSource); ipv6 != "" && ipv6 != primary {
+		links.IPv6URL = ipv6 + path
+	}
+	return links
+}
+
+func (cfg Config) subscriptionIPv6Origin(routeSource func() string) string {
+	if !cfg.DirectHTTP {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		return ""
+	}
+	if host == "" || host == "::" {
+		// Reuse the configured direct address when it is already IPv6.
+		public, err := url.Parse(cfg.PublicURL)
+		if err == nil && public.Scheme == "http" && public.Port() == port && strings.Contains(public.Hostname(), ":") {
+			host = public.Hostname()
+		} else {
+			host = routeSource()
+		}
+	}
+	ip, err := PublicIP(host)
+	if err != nil || !strings.Contains(ip, ":") {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(ip, port)
+}
+
+func ipv6RouteSource() string {
+	// Use the same route target as dsb. A UDP connect without a write only selects a local address.
+	conn, err := net.DialUDP("udp6", nil, &net.UDPAddr{IP: net.ParseIP("2606:4700:4700::1111"), Port: 443})
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
 func (s *Service) subscription(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store, private")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
@@ -185,10 +234,10 @@ func shadowrocketURL(scheme, authority string, params url.Values, fragment strin
 }
 
 func (e Endpoint) shadowrocketLinks(device store.Device) []string {
-	links := []string{e.shareURL(device)}
+	vision := e.shareURL(device)
 	p := e.Profiles
 	if p == nil {
-		return links
+		return []string{vision}
 	}
 	creds := deviceCredentials(device)
 	pin := e.leafFingerprint()
@@ -220,25 +269,27 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 	naive2.Set("uot", "2")
 	naive3.Set("alpn", "h3")
 	naive3.Set("padding", "1")
-	return append(links,
+	// Shadowrocket subscription order is independent of the node port order.
+	return []string{
 		userURL("hysteria2", url.User(creds.Hysteria2), e.address(p.Hysteria2), hy2, clientName(device, protocolHy2)),
+		vision,
 		// Shadowrocket uses password:uuid for TUIC.
 		userURL("tuic", url.UserPassword(creds.TUIC, creds.UUID), e.address(p.TUIC), tuic, clientName(device, protocolTUIC)),
+		userURL("anytls", url.User(creds.AnyTLS), e.address(p.AnyTLS), anyTLS, clientName(device, protocolAnyTLS)),
+		userURL("trojan", url.User(creds.Trojan), e.address(p.Trojan), pinned(), clientName(device, protocolTrojan)),
 		shadowrocketURL("ss", node.ShadowsocksMethod+":"+p.ShadowSSBaseKey+":"+creds.ShadowSS+"@"+e.address(p.ShadowTLS), url.Values{
 			"shadow-tls": {base64.StdEncoding.EncodeToString(shadowPlugin)}, "uot": {"2"},
 		}, clientName(device, protocolShadow)),
 		shadowrocketURL("ss", node.ShadowsocksMethod+":"+p.SSBaseKey+":"+creds.Shadowsocks+"@"+e.address(p.Shadowsocks), nil, clientName(device, protocolSS)),
-		userURL("trojan", url.User(creds.Trojan), e.address(p.Trojan), pinned(), clientName(device, protocolTrojan)),
 		shadowrocketURL("vmess", "aes-128-gcm:"+creds.VMessUUID+"@"+e.address(p.VMessWS), url.Values{
 			"remarks": {clientName(device, protocolVMess)}, "obfs": {"websocket"}, "path": {p.WSPath}, "obfsParam": {e.Host}, "alterId": {"0"},
 		}, ""),
 		shadowrocketURL("vless", "auto:"+creds.UUID+"@"+e.address(p.VLESSWSTLS), wsTLS, ""),
 		reality(protocolH2, "h2", p.WSPath, p.H2Reality),
 		reality(protocolGRPC, "grpc", p.GRPCService, p.GRPCReality),
-		userURL("anytls", url.User(creds.AnyTLS), e.address(p.AnyTLS), anyTLS, clientName(device, protocolAnyTLS)),
 		shadowrocketURL("http2", creds.Username+":"+creds.Naive+"@"+e.address(p.NaiveHTTP2), naive2, clientName(device, protocolNaive2)),
 		shadowrocketURL("http3", creds.Username+":"+creds.Naive+"@"+e.address(p.NaiveHTTP3), naive3, clientName(device, protocolNaive3)),
-	)
+	}
 }
 
 func v2rayCustomLink(scheme string, data clientConfig) string {

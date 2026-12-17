@@ -1,7 +1,9 @@
 import { CopyOutlined, LinkOutlined } from '@ant-design/icons'
 import { Alert, Button, Flex, Input, Modal, Segmented, Space, Typography, type InputRef } from 'antd'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
-import { api, APIError, errorMessage, type Device, type SubscriptionFormat } from '../api'
+import {
+  api, APIError, errorMessage, type Device, type SubscriptionAddress, type SubscriptionFormat, type SubscriptionLinks,
+} from '../api'
 import {
   beginDeviceCreation, confirmDeviceCreations, hasPendingDeviceCreation, submitDeviceCreation, type DeviceCreateRequest,
 } from '../deviceCreation'
@@ -151,13 +153,16 @@ function DeviceSubscriptionDialog({ device, onClose, onExpired }: DialogCallback
   const input = useRef<InputRef>(null)
   const rotation = useRef<AbortController>()
   const [attempt, setAttempt] = useState(0)
-  const [baseUrl, setBaseUrl] = useState('')
+  const [links, setLinks] = useState<SubscriptionLinks>()
+  const [selectedAddress, setSelectedAddress] = useState<SubscriptionAddress>('default')
   const [format, setFormat] = useState<SubscriptionFormat>('shadowrocket')
   const [busy, setBusy] = useState<'loading' | 'rotating' | null>('loading')
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
   const devicePath = '/devices/' + encodeURIComponent(device.id)
+  const address = links?.ipv6Url ? selectedAddress : 'default'
+  const baseUrl = address === 'ipv6' ? links?.ipv6Url : links?.url
   const subscriptionURL = baseUrl ? baseUrl.replace(/\/$/, '') + '/' + format : ''
   const formatName = formats.find((item) => item.value === format)?.label ?? format
 
@@ -168,8 +173,8 @@ function DeviceSubscriptionDialog({ device, onClose, onExpired }: DialogCallback
 
     async function loadSubscription() {
       try {
-        const result = await api<{ url: string }>(devicePath + '/subscription', 'GET', undefined, controller.signal)
-        if (!controller.signal.aborted) setBaseUrl(result.url)
+        const result = await api<SubscriptionLinks>(devicePath + '/subscription', 'GET', undefined, controller.signal)
+        if (!controller.signal.aborted) setLinks(result)
       } catch (failure) {
         if (controller.signal.aborted) return
         if (failure instanceof APIError && failure.status === 401) onExpired()
@@ -199,15 +204,19 @@ function DeviceSubscriptionDialog({ device, onClose, onExpired }: DialogCallback
     setFeedback('')
 
     try {
-      const result = await api<{ url: string }>(devicePath + '/rotate-subscription', 'POST', undefined, controller.signal)
+      const result = await api<SubscriptionLinks>(devicePath + '/rotate-subscription', 'POST', undefined, controller.signal)
       if (controller.signal.aborted) return
-      setBaseUrl(result.url)
+      setLinks(result)
       setConfirming(false)
       setFeedback('已更新订阅链接')
     } catch (failure) {
       if (controller.signal.aborted) return
       if (failure instanceof APIError && failure.status === 401) onExpired()
-      else setError(errorMessage(failure))
+      else {
+        setLinks(undefined)
+        setConfirming(false)
+        setError(errorMessage(failure))
+      }
     } finally {
       rotation.current = undefined
       if (!controller.signal.aborted) setBusy(null)
@@ -275,6 +284,19 @@ function DeviceSubscriptionDialog({ device, onClose, onExpired }: DialogCallback
             setFeedback('')
           }}
         />
+        {links?.ipv6Url && (
+          <Segmented<SubscriptionAddress>
+            block
+            aria-label="订阅地址"
+            options={[{ value: 'default', label: '默认地址' }, { value: 'ipv6', label: 'IPv6 地址' }]}
+            value={address}
+            disabled={busy !== null}
+            onChange={(value) => {
+              setSelectedAddress(value)
+              setFeedback('')
+            }}
+          />
+        )}
         <Flex vertical gap={6}>
           <label htmlFor={inputId}>订阅链接</label>
           <Space.Compact block>
@@ -293,7 +315,10 @@ function DeviceSubscriptionDialog({ device, onClose, onExpired }: DialogCallback
           </Space.Compact>
         </Flex>
         {subscriptionURL && !busy && (
-          <SubscriptionQR key={subscriptionURL} deviceId={device.id} format={format} formatName={formatName} onExpired={onExpired} />
+          <SubscriptionQR
+            key={subscriptionURL} deviceId={device.id} format={format} formatName={formatName}
+            address={address} onExpired={onExpired}
+          />
         )}
         {confirming && <Alert type="warning" showIcon message="更新后，旧订阅链接将失效。已导入的节点配置仍可使用。" />}
         {error && (
@@ -319,6 +344,8 @@ export default function DeviceDialogs({ dialog, devices, timeZone, onClose, onEx
       </Modal>
     )
   }
-  if (dialog.type === 'subscription') return <DeviceSubscriptionDialog device={dialog.device} onClose={onClose} onExpired={onExpired} />
+  if (dialog.type === 'subscription') {
+    return <DeviceSubscriptionDialog key={dialog.device.id} device={dialog.device} onClose={onClose} onExpired={onExpired} />
+  }
   return <DeviceEditorDialog dialog={dialog} devices={devices} onClose={onClose} onExpired={onExpired} onSaved={onSaved} />
 }

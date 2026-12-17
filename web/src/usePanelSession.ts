@@ -3,6 +3,8 @@ import { api, APIError, errorMessage, type SiteSettings } from './api'
 
 const defaultSiteTitle = document.title
 
+export type PanelSession = ReturnType<typeof usePanelSession>
+
 export function usePanelSession() {
   const [stage, setStage] = useState<'checking' | 'login' | 'ready'>('checking')
   const [loginError, setLoginError] = useState('')

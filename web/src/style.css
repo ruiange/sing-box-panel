@@ -25,37 +25,35 @@ body {
 }
 
 .panel-login {
+  box-sizing: border-box;
   min-height: 100vh;
   min-height: 100svh;
   padding: clamp(48px, 14vh, 132px) clamp(16px, 5vw, 36px) 32px;
+  font: 14px/1.57 "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  color: #172740;
   background:
     radial-gradient(ellipse at 10% 0%, #e0ecfc, transparent 54%),
     radial-gradient(ellipse at 92% 100%, #e4edfa, transparent 52%),
     #f6f8fc;
 }
 
-.panel-login .ant-pro-form-login-container {
-  padding: 0;
-  overflow: visible;
-}
-
-.panel-login .ant-pro-form-login-header {
+.panel-login-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
   min-height: 44px;
-  height: auto;
   line-height: 1.35;
 }
 
-.panel-login .ant-pro-form-login-title {
-  max-width: min(100% - 58px, 560px);
-  inset-block-start: 0;
-  color: #172740;
+.panel-login-header h1 {
+  min-width: 0;
+  max-width: 560px;
+  margin: 0;
   font-size: clamp(21px, 5vw, 32px);
+  font-weight: 600;
+  text-align: center;
   overflow-wrap: anywhere;
-}
-
-.panel-login .ant-pro-form-login-logo {
-  flex: none;
-  margin-inline-end: 14px;
 }
 
 .panel-login .panel-brand {
@@ -64,12 +62,109 @@ body {
   font-size: 23px;
 }
 
-.panel-login .ant-pro-form-login-desc {
-  margin-block: 10px 32px;
+.panel-login-description {
+  margin: 10px 0 32px;
+  text-align: center;
+  color: #52647e;
+}
+
+.panel-login form {
+  width: min(100%, 328px);
+  margin: 0 auto;
+}
+
+.panel-login label {
+  display: block;
+  margin: 24px 0 8px;
+}
+
+.panel-login label::before {
+  content: "*";
+  margin-right: 4px;
+  color: #ff4d4f;
+}
+
+.panel-login-field {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding-inline: 11px;
+  border: 1px solid #d9d9d9;
+  border-radius: 10px;
+  background: white;
+  font-size: 16px;
+}
+
+.panel-login-field:focus-within {
+  border-color: #145abb;
+  box-shadow: 0 0 0 2px #145abb1a;
+}
+
+.panel-login-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  color: inherit;
+  font: inherit;
+}
+
+.panel-login-field input::placeholder {
+  color: #bfbfbf;
+}
+
+.panel-login button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #8c8c8c;
+  font: inherit;
+  cursor: pointer;
+}
+
+.panel-login button.panel-login-clear {
+  font-size: 12px;
+  color: #bfbfbf;
+}
+
+.panel-login input:placeholder-shown + .panel-login-clear {
+  visibility: hidden;
+}
+
+.panel-login button.panel-login-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 24px;
+  border-radius: 10px;
+  background: #145abb;
+  box-shadow: 0 2px 0 #145abb1a;
+  color: white;
+  font-size: 16px;
+  letter-spacing: .25em;
+}
+
+.panel-login-submit:hover {
+  filter: brightness(1.1);
+}
+
+.panel-login button:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+
+.panel-login [role="alert"] {
+  color: #ba2638;
+  overflow-wrap: anywhere;
 }
 
 .panel-login-error {
-  margin-bottom: 16px;
+  padding: 8px 12px;
+  background: #fff2f0;
+  border: 1px solid #ffccc7;
+  border-radius: 8px;
 }
 
 .panel-login-pending {

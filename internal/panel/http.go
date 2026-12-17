@@ -69,7 +69,8 @@ func (s *Service) Handler() http.Handler {
 	r.Get("/m/docs", scalarPage)
 	r.Get("/m/docs/", scalarPage)
 
-	files := http.FileServer(http.Dir(s.cfg.WebDir))
+	webDir := http.Dir(s.cfg.WebDir)
+	files := http.FileServer(webDir)
 	serveWebFile := func(w http.ResponseWriter, r *http.Request) {
 		if path.Clean(r.URL.Path) != r.URL.Path || (r.URL.Path != "/" && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.svg") {
 			http.NotFound(w, r)
@@ -79,6 +80,12 @@ func (s *Service) Handler() http.Handler {
 			http.Error(w, "网页尚未构建。开发可以用 pnpm --dir web dev，接口文档见 /docs。", http.StatusServiceUnavailable)
 			return
 		}
+		if versionedPanelAsset.MatchString(r.URL.Path) {
+			servePanelAsset(w, r, webDir)
+			return
+		}
+		// Revalidate the entry page so upgrades always pick up the new asset URLs.
+		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
 	servePanelPage := func(w http.ResponseWriter, r *http.Request) {
@@ -356,7 +363,7 @@ func (s *Service) getSubscription(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusConflict, "设备已停用")
 			return
 		}
-		respond(w, http.StatusOK, map[string]string{"url": s.publicURL() + "/sub/" + device.SubscriptionToken})
+		respond(w, http.StatusOK, s.subscriptionLinks(device.SubscriptionToken))
 	}
 }
 
@@ -385,7 +392,7 @@ func (s *Service) rotateSubscription(w http.ResponseWriter, r *http.Request) {
 		s.report(w, "轮换订阅链接失败", err)
 		return
 	}
-	respond(w, http.StatusOK, map[string]string{"url": s.publicURL() + "/sub/" + token})
+	respond(w, http.StatusOK, s.subscriptionLinks(token))
 }
 
 func (s *Service) traffic(w http.ResponseWriter, r *http.Request) {

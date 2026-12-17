@@ -35,9 +35,9 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 		t.Fatalf("Shadowrocket count = %d, want 13", len(shadow))
 	}
 	for i, tc := range []struct{ scheme, title string }{
-		{"vless", ""}, {"hysteria2", protocolHy2}, {"tuic", protocolTUIC}, {"ss", protocolShadow},
-		{"ss", protocolSS}, {"trojan", protocolTrojan}, {"vmess", protocolVMess}, {"vless", protocolVLESS},
-		{"vless", protocolH2}, {"vless", protocolGRPC}, {"anytls", protocolAnyTLS}, {"http2", protocolNaive2}, {"http3", protocolNaive3},
+		{"hysteria2", protocolHy2}, {"vless", ""}, {"tuic", protocolTUIC}, {"anytls", protocolAnyTLS}, {"trojan", protocolTrojan},
+		{"ss", protocolShadow}, {"ss", protocolSS}, {"vmess", protocolVMess}, {"vless", protocolVLESS},
+		{"vless", protocolH2}, {"vless", protocolGRPC}, {"http2", protocolNaive2}, {"http3", protocolNaive3},
 	} {
 		if !strings.HasPrefix(shadow[i], tc.scheme+"://") {
 			t.Errorf("unexpected Shadowrocket scheme at %d", i)
@@ -45,13 +45,26 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 		if tc.title != "" && !strings.Contains(shadow[i], url.PathEscape(tc.title)) {
 			t.Errorf("missing display name %s at %d", tc.title, i)
 		}
+		switch tc.title {
+		case "":
+			if shadow[i] != endpoint.shareURL(device) {
+				t.Error("Shadowrocket changed the original VLESS Reality link")
+			}
+		case protocolHy2:
+			hy2, err := url.Parse(shadow[i])
+			if err != nil || len(strings.Split(hy2.Query().Get("hpkp"), ":")) != 32 {
+				t.Error("Hysteria2 missing its certificate fingerprint")
+			}
+		case protocolH2, protocolGRPC:
+			if !strings.Contains(shadow[i], "sid="+endpoint.ShortID) {
+				t.Errorf("%s lost the Reality short ID", tc.title)
+			}
+		}
 	}
-	hy2, err := url.Parse(shadow[1])
-	if err != nil || len(strings.Split(hy2.Query().Get("hpkp"), ":")) != 32 {
-		t.Fatal("Hysteria2 missing its certificate fingerprint")
-	}
-	if !strings.Contains(shadow[8], "sid="+endpoint.ShortID) || !strings.Contains(shadow[9], "sid="+endpoint.ShortID) {
-		t.Fatal("transported VLESS entries lost the Reality short ID")
+	single := endpoint
+	single.Profiles = nil
+	if links := single.shadowrocketLinks(device); len(links) != 1 || links[0] != single.shareURL(device) {
+		t.Error("single-protocol Shadowrocket must only contain the original VLESS Reality link")
 	}
 
 	v2ray := endpoint.v2rayLinks(device)
@@ -205,6 +218,18 @@ func TestSubscriptionUsesActiveHTTPSDomainForIPNode(t *testing.T) {
 		text := string(decoded)
 		if !strings.Contains(text, domain) || strings.Contains(text, ipHost) {
 			t.Errorf("%s subscription did not replace IP %q with domain %q", format, ipHost, domain)
+		}
+	}
+
+	// Existing Shadowrocket subscriptions may still use the base or v2ray URL.
+	shadow := fetch("shadowrocket")
+	for _, suffix := range []string{"", "/v2ray"} {
+		req := httptest.NewRequest(http.MethodGet, "https://"+domain+"/sub/"+token+suffix, nil)
+		req.Header.Set("User-Agent", "Shadowrocket")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || w.Body.String() != shadow {
+			t.Errorf("legacy Shadowrocket URL with suffix %q returned a different subscription", suffix)
 		}
 	}
 

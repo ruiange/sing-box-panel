@@ -4,22 +4,23 @@ import {
 } from '@ant-design/icons'
 import { PageContainer, ProCard, ProLayout } from '@ant-design/pro-components'
 import { Alert, App as AntApp, Badge, Button, Input, Select, Spin, Tooltip } from 'antd'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react'
 import { errorMessage, type Device, type LiveRatePoint } from './api'
-import DeviceDialogs, { type DeviceDialog } from './components/DeviceDialogs'
-import DeviceTable from './components/DeviceTable'
-import TrafficPanels from './components/TrafficPanels'
-import PanelLogin, { PanelBrand } from './pages/PanelLogin'
+import type { DeviceDialog } from './components/DeviceDialogs'
+import { PanelBrand } from './pages/PanelLogin'
 import PanelOverview from './pages/PanelOverview'
-import SiteSettings from './pages/SiteSettings'
 import { navigatePanel, pageNames, readPanelLocation, usePanelLocation } from './panelRoutes'
 import { defaultRange, liveLabels, type HistoryRange } from './trafficOptions'
 import { useLiveTraffic } from './useLiveTraffic'
 import { usePanelData } from './usePanelData'
-import { usePanelSession } from './usePanelSession'
+import type { PanelSession } from './usePanelSession'
 import { useServerStatus } from './useServerStatus'
 
+const DeviceTable = lazy(() => import('./components/DeviceTable'))
+const DeviceDialogs = lazy(() => import('./components/DeviceDialogs'))
+const TrafficPanels = lazy(() => import('./components/TrafficPanels'))
 const TrafficAnalysis = lazy(() => import('./pages/TrafficAnalysis'))
+const SiteSettings = lazy(() => import('./pages/SiteSettings'))
 
 const pages = {
   overview: { path: '/overview', name: pageNames.overview, icon: <DashboardOutlined /> },
@@ -52,13 +53,13 @@ function showDeviceTraffic(deviceId: string) {
   navigatePanel('desktop', 'traffic', deviceId)
 }
 
-export default function App() {
+export default function App({ session }: { session: PanelSession }) {
   const { message } = AntApp.useApp()
   const { view, scope } = usePanelLocation()
   const {
-    stage, login, loginError, logout, loggingOut, onExpired,
+    logout, loggingOut, onExpired,
     displayTitle, siteTitle, titleLoading, titleError, loadSiteTitle, applySiteTitle,
-  } = usePanelSession()
+  } = session
   const [range, setRange] = useState<HistoryRange>(defaultRange)
   const [analysisRange, setAnalysisRange] = useState<HistoryRange>(defaultRange)
   const [query, setQuery] = useState('')
@@ -72,13 +73,13 @@ export default function App() {
     void message.info('所选设备已不存在，已切换到全部设备')
   }, [message])
 
-  const ready = stage === 'ready'
+  const needsTraffic = view !== 'access'
   const requestedRange = view === 'analysis' ? analysisRange : view === 'traffic' ? range : defaultRange
   const { devices, loading, deviceError, traffic, scopedTraffic, refresh, updateDevice } = usePanelData(
-    ready, scope, requestedRange, onExpired, onMissingDevice,
+    needsTraffic, scope, requestedRange, onExpired, onMissingDevice,
   )
-  const serverStatus = useServerStatus(ready && view === 'overview', onExpired)
-  const live = useLiveTraffic(ready, scope, onExpired)
+  const serverStatus = useServerStatus(view === 'overview', onExpired)
+  const live = useLiveTraffic(needsTraffic, scope, onExpired)
   const selectedDevice = devices.find((device) => device.id === scope)
   const visibleTraffic = scope ? (scopedTraffic?.deviceId === scope ? scopedTraffic : undefined) : traffic
   const chartData = visibleTraffic?.range === requestedRange ? visibleTraffic.traffic : undefined
@@ -94,15 +95,11 @@ export default function App() {
       .map((device) => ({ ...device, usage: usage.get(device.id) }))
   }, [view, devices, traffic?.traffic, query, filter])
 
-  useEffect(() => {
-    if (!ready) setDialog(undefined)
-  }, [ready])
-
-  useEffect(() => {
-    if (!scope || !focusLiveHeading.current) return
+  const onLiveHeading = useCallback((heading: HTMLHeadingElement | null) => {
+    if (!heading || !focusLiveHeading.current) return
     focusLiveHeading.current = false
-    document.getElementById('live-heading')?.focus()
-  }, [scope])
+    heading.focus()
+  }, [])
 
   function openDeviceTraffic(device: Device) {
     focusLiveHeading.current = true
@@ -122,10 +119,6 @@ export default function App() {
   function refreshData() {
     void serverStatus.refresh()
     return refresh()
-  }
-
-  if (!ready) {
-    return <PanelLogin siteTitle={displayTitle} checking={stage === 'checking'} error={loginError} onLogin={login} />
   }
 
   const collectionStatus = traffic?.error
@@ -200,17 +193,17 @@ export default function App() {
         title={<h1 className="panel-page-title">{pages[view].name}</h1>}
         extra={pageAction}
       >
-        {view === 'access' ? (
-          <SiteSettings
-            siteTitle={siteTitle} titleLoading={titleLoading} titleError={titleError}
-            onLoadTitle={loadSiteTitle} onTitleSaved={applySiteTitle} onExpired={onExpired}
-          />
-        ) : view === 'analysis' ? (
-          <Suspense fallback={(
-            <div style={{ display: 'grid', placeItems: 'center', minHeight: 180 }} role="status">
-              <Spin tip="正在加载流量分析…"><div style={{ height: 64 }} /></Spin>
-            </div>
-          )}>
+        <Suspense fallback={(
+          <div style={{ display: 'grid', placeItems: 'center', minHeight: 180 }} role="status">
+            <Spin tip={`正在加载${pages[view].name}…`}><div style={{ height: 64 }} /></Spin>
+          </div>
+        )}>
+          {view === 'access' ? (
+            <SiteSettings
+              siteTitle={siteTitle} titleLoading={titleLoading} titleError={titleError}
+              onLoadTitle={loadSiteTitle} onTitleSaved={applySiteTitle} onExpired={onExpired}
+            />
+          ) : view === 'analysis' ? (
             <TrafficAnalysis
               range={analysisRange}
               onRangeChange={setAnalysisRange}
@@ -223,69 +216,74 @@ export default function App() {
               trafficError={analysisTrafficError}
               deviceError={deviceError}
             />
-          </Suspense>
-        ) : view === 'overview' ? (
-          <PanelOverview
-            serverStatus={serverStatus.snapshot}
-            collectionBadge={collectionBadge} traffic={traffic?.traffic} liveState={live.state}
-            devices={devices} presence={live.snapshot?.presence} loading={loading} deviceError={deviceError}
-          />
-        ) : view === 'traffic' ? (
-          <div className="panel-stack">
-            {deviceError && <Alert type="error" showIcon message={deviceError} />}
-            {visibleTraffic?.error && <Alert type="error" showIcon message={visibleTraffic.error} />}
-            <TrafficPanels
-              traffic={visibleTraffic?.traffic}
-              chartData={chartData}
-              range={range}
-              onRangeChange={setRange}
-              loading={loading}
-              device={selectedDevice}
-              deviceId={scope}
-              liveState={live.state}
-              rate={selectedDevice?.enabled ? live.snapshot?.devices[scope] : undefined}
-              history={currentHistory}
-              liveEnd={live.snapshot?.at ? Date.parse(live.snapshot.at) : Date.now()}
+          ) : view === 'overview' ? (
+            <PanelOverview
+              serverStatus={serverStatus.snapshot}
+              collectionBadge={collectionBadge} traffic={traffic?.traffic} liveState={live.state}
+              devices={devices} presence={live.snapshot?.presence} loading={loading} deviceError={deviceError}
             />
-          </div>
-        ) : (
-          <div className="panel-stack">
-            {deviceError && <Alert type="error" showIcon message={deviceError} />}
-            <ProCard bordered title={<h2 className="panel-section-title">设备列表</h2>}>
-              <div className="panel-device-meta">
-                {deviceError ? '设备列表暂时不可用' : `已启用 ${devices.filter((device) => device.enabled).length} 台 · 共 ${devices.length} 台`}
-                {!deviceError && devices.length > 0 && <> · {liveLabels[live.state]}</>}
-              </div>
-              <div className="panel-filters">
-                <Input.Search aria-label="搜索设备名称" placeholder="搜索设备名称" allowClear
-                  value={query} onChange={(event) => setQuery(event.target.value)} />
-                <Select<DeviceFilter> aria-label="按设备启用状态筛选" value={filter} options={statusOptions} onChange={setFilter} />
-              </div>
-              <DeviceTable
-                devices={visibleRows} rates={live.snapshot?.devices} presence={live.snapshot?.presence}
-                lastActiveAt={live.lastActiveAt} timeZone={traffic?.traffic?.timeZone}
+          ) : view === 'traffic' ? (
+            <div className="panel-stack">
+              {deviceError && <Alert type="error" showIcon message={deviceError} />}
+              {visibleTraffic?.error && <Alert type="error" showIcon message={visibleTraffic.error} />}
+              <TrafficPanels
+                traffic={visibleTraffic?.traffic}
+                chartData={chartData}
+                range={range}
+                onRangeChange={setRange}
                 loading={loading}
-                emptyLabel={deviceError ? '设备列表加载失败' : devices.length ? '没有符合条件的设备' : '还没有设备'}
-                emptyAction={!loading && !devices.length && !deviceError ? createButton : undefined}
-                onSubscription={(device) => setDialog({ type: 'subscription', device })}
-                onRename={(device) => setDialog({ type: 'rename', device })}
-                onToggle={(device) => setDialog({ type: 'toggle', device })}
-                onTraffic={openDeviceTraffic}
-                onDestinations={(device) => setDialog({ type: 'destinations', device })}
+                device={selectedDevice}
+                deviceId={scope}
+                liveHeadingRef={onLiveHeading}
+                liveState={live.state}
+                rate={selectedDevice?.enabled ? live.snapshot?.devices[scope] : undefined}
+                history={currentHistory}
+                liveEnd={live.snapshot?.at ? Date.parse(live.snapshot.at) : Date.now()}
               />
-            </ProCard>
-          </div>
-        )}
+            </div>
+          ) : (
+            <div className="panel-stack">
+              {deviceError && <Alert type="error" showIcon message={deviceError} />}
+              <ProCard bordered title={<h2 className="panel-section-title">设备列表</h2>}>
+                <div className="panel-device-meta">
+                  {deviceError ? '设备列表暂时不可用' : `已启用 ${devices.filter((device) => device.enabled).length} 台 · 共 ${devices.length} 台`}
+                  {!deviceError && devices.length > 0 && <> · {liveLabels[live.state]}</>}
+                </div>
+                <div className="panel-filters">
+                  <Input.Search aria-label="搜索设备名称" placeholder="搜索设备名称" allowClear
+                    value={query} onChange={(event) => setQuery(event.target.value)} />
+                  <Select<DeviceFilter> aria-label="按设备启用状态筛选" value={filter} options={statusOptions} onChange={setFilter} />
+                </div>
+                <DeviceTable
+                  devices={visibleRows} rates={live.snapshot?.devices} presence={live.snapshot?.presence}
+                  lastActiveAt={live.lastActiveAt} timeZone={traffic?.traffic?.timeZone}
+                  loading={loading}
+                  emptyLabel={deviceError ? '设备列表加载失败' : devices.length ? '没有符合条件的设备' : '还没有设备'}
+                  emptyAction={!loading && !devices.length && !deviceError ? createButton : undefined}
+                  onSubscription={(device) => setDialog({ type: 'subscription', device })}
+                  onRename={(device) => setDialog({ type: 'rename', device })}
+                  onToggle={(device) => setDialog({ type: 'toggle', device })}
+                  onTraffic={openDeviceTraffic}
+                  onDestinations={(device) => setDialog({ type: 'destinations', device })}
+                />
+              </ProCard>
+            </div>
+          )}
+        </Suspense>
       </PageContainer>
-      {dialog && <DeviceDialogs
-        key={dialog.type === 'create' ? 'create' : `${dialog.type}-${dialog.device.id}`}
-        dialog={dialog}
-        devices={devices}
-        timeZone={traffic?.traffic?.timeZone}
-        onClose={() => setDialog(undefined)}
-        onExpired={onExpired}
-        onSaved={deviceSaved}
-      />}
+      {dialog && (
+        <Suspense fallback={<Spin fullscreen tip="正在打开设备操作…" />}>
+          <DeviceDialogs
+            key={dialog.type === 'create' ? 'create' : `${dialog.type}-${dialog.device.id}`}
+            dialog={dialog}
+            devices={devices}
+            timeZone={traffic?.traffic?.timeZone}
+            onClose={() => setDialog(undefined)}
+            onExpired={onExpired}
+            onSaved={deviceSaved}
+          />
+        </Suspense>
+      )}
     </ProLayout>
   )
 }

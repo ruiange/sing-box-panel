@@ -249,8 +249,8 @@ final class TunnelTelemetryMonitor: ObservableObject {
         summary: VPNConfigSummary?,
         options: VPNRuntimeOptions
     ) -> String {
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.15"
-        let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "15"
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.16"
+        let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "16"
         var lines: [String] = [
             "# 趣多多运行诊断摘要（已脱敏）",
             "- 应用版本：\(appVersion) (\(buildNumber))",

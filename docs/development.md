@@ -95,7 +95,9 @@ sudo bash install.sh --http --multiprotocol 203.0.113.10
 
 默认节点端口如上，若原安装指定了不同的基准端口，额外节点在基准端口后依次加 1 到 12。HTTP 面板仍可走 `9443`，这些协议不要求服务器开放 `443`。设备上传和下载使用同一个设备标识计量。节点使用独立保存在数据目录中的证书，兼容的订阅格式内附证书或指纹。
 
-Shadowrocket 可使用原有链接，或在基础订阅 URL 后加 `/shadowrocket`。各订阅只导出对应客户端可表达的协议，Clash/Mihomo 订阅不含 Naive。sing-box 全量订阅中的 Naive 需要客户端核心支持 `with_naive_outbound`。
+Shadowrocket 可使用原有链接，或在基础订阅 URL 后加 `/shadowrocket`。多协议订阅按固定顺序优先列出 Hysteria2、VLESS Reality（仅显示设备名）、TUIC、AnyTLS 和 Trojan，其余节点按上表顺序排列。更新订阅即可获取新顺序。
+
+各订阅只导出对应客户端可表达的协议，Clash/Mihomo 订阅不含 Naive。sing-box 全量订阅中的 Naive 需要客户端核心支持 `with_naive_outbound`。
 
 ## 手动部署和已有反向代理
 

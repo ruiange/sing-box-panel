@@ -2,7 +2,7 @@ import { Button, DotLoading, Empty, Input, List, Segmented, Toast } from 'antd-m
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentRef } from 'react'
 import {
   api, APIError, errorMessage, fetchSubscriptionQR, type Device, type DeviceDestination,
-  type DeviceDestinationPage, type SubscriptionFormat,
+  type DeviceDestinationPage, type SubscriptionAddress, type SubscriptionFormat, type SubscriptionLinks,
 } from '../api'
 import MobileDeviceSheet from './MobileDeviceSheet'
 
@@ -19,9 +19,10 @@ const formats = [
   { value: 'v2ray', label: 'v2rayN' },
 ] as const
 
-function MobileDeviceQR({ deviceId, format, onExpired }: {
+function MobileDeviceQR({ deviceId, format, address, onExpired }: {
   deviceId: string
   format: SubscriptionFormat
+  address: SubscriptionAddress
   onExpired: DeviceDetailProps['onExpired']
 }) {
   const [attempt, setAttempt] = useState(0)
@@ -34,7 +35,7 @@ function MobileDeviceQR({ deviceId, format, onExpired }: {
     let imageUrl = ''
     setError('')
     setImage('')
-    void fetchSubscriptionQR(deviceId, format, request.signal).then(
+    void fetchSubscriptionQR(deviceId, format, request.signal, address).then(
       (png) => {
         if (request.signal.aborted) return
         imageUrl = URL.createObjectURL(png)
@@ -50,7 +51,7 @@ function MobileDeviceQR({ deviceId, format, onExpired }: {
       request.abort()
       if (imageUrl) URL.revokeObjectURL(imageUrl)
     }
-  }, [attempt, deviceId, format, onExpired])
+  }, [address, attempt, deviceId, format, onExpired])
 
   return (
     <div className="mobile-device-qr">
@@ -76,20 +77,23 @@ export function MobileDeviceSubscription({ device, onClose, onExpired }: DeviceD
   const input = useRef<ComponentRef<typeof Input>>(null)
   const rotation = useRef<AbortController>()
   const [attempt, setAttempt] = useState(0)
-  const [baseUrl, setBaseUrl] = useState('')
+  const [links, setLinks] = useState<SubscriptionLinks>()
+  const [selectedAddress, setSelectedAddress] = useState<SubscriptionAddress>('default')
   const [format, setFormat] = useState<SubscriptionFormat>('shadowrocket')
   const [busy, setBusy] = useState<'loading' | 'rotating' | null>('loading')
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState('')
   const [copyNotice, setCopyNotice] = useState('')
   const devicePath = '/devices/' + encodeURIComponent(device.id)
+  const address = links?.ipv6Url ? selectedAddress : 'default'
+  const baseUrl = address === 'ipv6' ? links?.ipv6Url : links?.url
   const url = baseUrl ? baseUrl.replace(/\/$/, '') + '/' + format : ''
   const rotateLocked = busy === 'rotating'
 
   useEffect(() => {
     const request = new AbortController()
-    void api<{ url: string }>(devicePath + '/subscription', 'GET', undefined, request.signal).then(
-      (result) => { if (!request.signal.aborted) setBaseUrl(result.url) },
+    void api<SubscriptionLinks>(devicePath + '/subscription', 'GET', undefined, request.signal).then(
+      (result) => { if (!request.signal.aborted) setLinks(result) },
       (failure) => {
         if (request.signal.aborted) return
         if (failure instanceof APIError && failure.status === 401) onExpired()
@@ -103,7 +107,7 @@ export function MobileDeviceSubscription({ device, onClose, onExpired }: DeviceD
   }, [attempt, devicePath, onExpired])
 
   function reloadSubscription() {
-    setBaseUrl('')
+    setLinks(undefined)
     setBusy('loading')
     setConfirming(false)
     setError('')
@@ -123,16 +127,16 @@ export function MobileDeviceSubscription({ device, onClose, onExpired }: DeviceD
     setError('')
     setCopyNotice('')
     try {
-      const result = await api<{ url: string }>(devicePath + '/rotate-subscription', 'POST', undefined, request.signal)
+      const result = await api<SubscriptionLinks>(devicePath + '/rotate-subscription', 'POST', undefined, request.signal)
       if (request.signal.aborted) return
-      setBaseUrl(result.url)
+      setLinks(result)
       setConfirming(false)
       Toast.show({ content: '已更新订阅链接' })
     } catch (failure) {
       if (request.signal.aborted) return
       if (failure instanceof APIError && failure.status === 401) onExpired()
       else {
-        setBaseUrl('')
+        setLinks(undefined)
         setConfirming(false)
         setError(errorMessage(failure))
       }
@@ -176,6 +180,19 @@ export function MobileDeviceSubscription({ device, onClose, onExpired }: DeviceD
             setCopyNotice('')
           }}
         />
+        {links?.ipv6Url && (
+          <Segmented
+            block
+            aria-label="订阅地址"
+            options={[{ value: 'default', label: '默认地址' }, { value: 'ipv6', label: 'IPv6 地址' }]}
+            value={address}
+            disabled={busy !== null}
+            onChange={(value) => {
+              setSelectedAddress(value as SubscriptionAddress)
+              setCopyNotice('')
+            }}
+          />
+        )}
         <div className="mobile-device-field">
           <label htmlFor={inputId}>订阅链接</label>
           <div className="mobile-device-link-row">
@@ -184,7 +201,9 @@ export function MobileDeviceSubscription({ device, onClose, onExpired }: DeviceD
           </div>
         </div>
         {copyNotice && <p className="mobile-device-sheet-note" role="status">{copyNotice}</p>}
-        {url && !busy && <MobileDeviceQR key={url} deviceId={device.id} format={format} onExpired={onExpired} />}
+        {url && !busy && (
+          <MobileDeviceQR key={url} deviceId={device.id} format={format} address={address} onExpired={onExpired} />
+        )}
         {error && (
           <>
             <p className="mobile-device-error" role="alert">{error}</p>

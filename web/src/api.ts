@@ -58,6 +58,12 @@ export interface LiveTraffic {
 }
 
 export type SubscriptionFormat = 'clash' | 'sing-box' | 'v2ray' | 'shadowrocket'
+export type SubscriptionAddress = 'default' | 'ipv6'
+
+export interface SubscriptionLinks {
+  url: string
+  ipv6Url?: string
+}
 
 export interface SiteSettings {
   title: string
@@ -138,10 +144,12 @@ export async function fetchSubscriptionQR(
   deviceId: string,
   format: SubscriptionFormat,
   signal: AbortSignal,
+  address: SubscriptionAddress = 'default',
 ): Promise<Blob> {
+  const path = '/api/devices/' + encodeURIComponent(deviceId) + '/subscription-qr?format=' + format
   let response: Response
   try {
-    response = await fetch('/api/devices/' + encodeURIComponent(deviceId) + '/subscription-qr?format=' + format, {
+    response = await fetch(address === 'ipv6' ? path + '&address=ipv6' : path, {
       credentials: 'same-origin',
       cache: 'no-store',
       signal,

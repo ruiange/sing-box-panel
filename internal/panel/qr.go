@@ -7,7 +7,8 @@ import (
 )
 
 func (s *Service) subscriptionQR(w http.ResponseWriter, r *http.Request) {
-	format := r.URL.Query().Get("format")
+	query := r.URL.Query()
+	format := query.Get("format")
 	switch format {
 	case "", "clash", "v2ray", "shadowrocket", "sing-box":
 	default:
@@ -28,7 +29,20 @@ func (s *Service) subscriptionQR(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "设备已停用")
 		return
 	}
-	subscription := s.publicURL() + "/sub/" + device.SubscriptionToken
+	links := s.subscriptionLinks(device.SubscriptionToken)
+	subscription := links.URL
+	switch query.Get("address") {
+	case "":
+	case "ipv6":
+		if links.IPv6URL == "" {
+			fail(w, http.StatusBadRequest, "IPv6 订阅地址不可用")
+			return
+		}
+		subscription = links.IPv6URL
+	default:
+		fail(w, http.StatusBadRequest, "不支持的订阅地址类型")
+		return
+	}
 	if format != "" {
 		subscription += "/" + format
 	}

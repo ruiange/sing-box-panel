@@ -7,8 +7,6 @@ import { formatBytes, formatRate, formatTime, totalUsage } from '../format'
 import { liveLabels, ranges, type HistoryRange } from '../trafficOptions'
 import './traffic.css'
 
-export { liveLabels, ranges, type HistoryRange } from '../trafficOptions'
-
 const HistoryPlot = lazy(() => import('./TrafficPlots').then(({ HistoryPlot }) => ({ default: HistoryPlot })))
 const LiveRatePlot = lazy(() => import('./TrafficPlots').then(({ LiveRatePlot }) => ({ default: LiveRatePlot })))
 
@@ -26,6 +24,7 @@ interface TrafficPanelsProps {
   loading: boolean
   device?: Device
   deviceId: string
+  liveHeadingRef: (heading: HTMLHeadingElement | null) => void
   liveState: keyof typeof liveLabels
   rate?: LiveRate
   history: LiveRatePoint[]
@@ -50,7 +49,7 @@ function ChartLoading({ children }: { children: string }) {
 }
 
 export default function TrafficPanels({
-  traffic, chartData, range, onRangeChange, loading, device, deviceId, liveState, rate, history, liveEnd,
+  traffic, chartData, range, onRangeChange, loading, device, deviceId, liveHeadingRef, liveState, rate, history, liveEnd,
 }: TrafficPanelsProps) {
   const hourly = range.startsWith('hours=')
   const hourlyData = hourly ? chartData?.hourly : undefined
@@ -85,7 +84,7 @@ export default function TrafficPanels({
           <ProCard bordered className="traffic-chart-card">
             <div className="traffic-chart-heading">
               <div>
-                <h2 id="live-heading" tabIndex={-1}>最近 60 秒网速</h2>
+                <h2 id="live-heading" tabIndex={-1} ref={liveHeadingRef}>最近 60 秒网速</h2>
                 <Badge
                   status={disabled ? 'default' : liveState === 'live' ? 'success' : liveState === 'waiting' ? 'default' : 'processing'}
                   text={disabled ? '设备已停用' : liveLabels[liveState]}

@@ -12,7 +12,7 @@ import { countDeviceStates } from '../trafficAnalysis'
 import { defaultRange, liveLabels, type HistoryRange } from '../trafficOptions'
 import { useLiveTraffic } from '../useLiveTraffic'
 import { usePanelData } from '../usePanelData'
-import { usePanelSession } from '../usePanelSession'
+import type { PanelSession } from '../usePanelSession'
 import { useServerStatus, type ServerStatusState } from '../useServerStatus'
 import './mobile-panel.css'
 
@@ -141,15 +141,16 @@ function MobileOverview({
   )
 }
 
-export default function MobilePanel() {
+export default function MobilePanel({ session }: { session: PanelSession }) {
   const { view, scope } = usePanelLocation()
   const {
     stage, login, loginError, logout, loggingOut, onExpired,
     displayTitle, siteTitle, titleLoading, titleError, loadSiteTitle, applySiteTitle,
-  } = usePanelSession()
+  } = session
   const [range, setRange] = useState<HistoryRange>(defaultRange)
   const [analysisRange, setAnalysisRange] = useState<HistoryRange>(defaultRange)
   const ready = stage === 'ready'
+  const needsTraffic = ready && view !== 'access'
   const requestedRange = view === 'analysis' ? analysisRange : view === 'traffic' ? range : defaultRange
 
   const onMissingDevice = useCallback((deviceId: string) => {
@@ -159,10 +160,10 @@ export default function MobilePanel() {
   }, [])
 
   const { devices, traffic, scopedTraffic, loading, deviceError, refresh, updateDevice } = usePanelData(
-    ready, scope, requestedRange, onExpired, onMissingDevice,
+    needsTraffic, scope, requestedRange, onExpired, onMissingDevice,
   )
   const serverStatus = useServerStatus(ready && view === 'overview', onExpired)
-  const live = useLiveTraffic(ready, scope, onExpired)
+  const live = useLiveTraffic(needsTraffic, scope, onExpired)
   const visibleTraffic = scope ? (scopedTraffic?.deviceId === scope ? scopedTraffic : undefined) : traffic
   const chartData = visibleTraffic?.range === requestedRange ? visibleTraffic.traffic : undefined
 
