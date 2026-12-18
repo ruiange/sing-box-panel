@@ -39,7 +39,7 @@ enum MainAppLibboxBootstrap {
             options.logMaxLines = 200
             options.crashReportSource = "MainApp"
             options.appVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "17"
-            options.appMarketingVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.18"
+            options.appMarketingVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.19"
 
             var setupError: NSError?
             guard LibboxSetup(options, &setupError) else {

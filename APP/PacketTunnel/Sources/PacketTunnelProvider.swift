@@ -24,7 +24,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibboxCommandServerHan
             setupOptions.logMaxLines = 300
             setupOptions.crashReportSource = "PacketTunnel"
             setupOptions.appVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "17"
-            setupOptions.appMarketingVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.18"
+            setupOptions.appMarketingVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.19"
 
             var setupError: NSError?
             guard LibboxSetup(setupOptions, &setupError) else {

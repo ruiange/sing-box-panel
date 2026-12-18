@@ -103,8 +103,9 @@ func TestAll28ProtocolsSubscriptionAndMihomoValidation(t *testing.T) {
 	}
 	topFive := []string{protocolHy2, "VLESS Reality", protocolTUIC, protocolAnyTLS, protocolTrojan}
 	for i, protocol := range topFive {
-		if choices[i] != clientName(dev, protocol) {
-			t.Fatalf("sing-box priority %d = %q, want %q", i, choices[i], clientName(dev, protocol))
+		want := cfg.Endpoint.withSubscriptionNumbers("sing-box").subscriptionName(dev, protocol)
+		if choices[i] != want {
+			t.Fatalf("sing-box priority %d = %q, want %q", i, choices[i], want)
 		}
 	}
 
@@ -120,7 +121,7 @@ func TestAll28ProtocolsSubscriptionAndMihomoValidation(t *testing.T) {
 		if protocol == "VLESS Reality" {
 			protocol = "VLESS"
 		}
-		want := clientName(dev, protocol)
+		want := cfg.Endpoint.withSubscriptionNumbers("clash").subscriptionName(dev, protocol)
 		if proxies[i]["name"] != want || groupNames[i] != want {
 			t.Fatalf("Clash priority %d: proxy=%v group=%v want=%s", i, proxies[i]["name"], groupNames[i], want)
 		}
@@ -146,7 +147,7 @@ func TestAll28ProtocolsSubscriptionAndMihomoValidation(t *testing.T) {
 		t.Fatalf("Shadowrocket count = %d, want 24", len(sr))
 	}
 	// Top-5 frozen check: Hysteria2 -> VLESS Reality -> TUIC -> AnyTLS -> Trojan.
-	if !strings.HasPrefix(sr[0], "hysteria2://") || sr[1] != cfg.Endpoint.shareURL(dev) ||
+	if !strings.HasPrefix(sr[0], "hysteria2://") || sr[1] != cfg.Endpoint.withSubscriptionNumbers("shadowrocket").shareURL(dev) ||
 		!strings.HasPrefix(sr[2], "tuic://") || !strings.HasPrefix(sr[3], "anytls://") ||
 		!strings.HasPrefix(sr[4], "trojan://") {
 		t.Fatalf("Shadowrocket top-5 order violated: %v", sr[:5])
@@ -157,7 +158,7 @@ func TestAll28ProtocolsSubscriptionAndMihomoValidation(t *testing.T) {
 	if len(v2) != 26 {
 		t.Fatalf("v2rayN count = %d, want 26", len(v2))
 	}
-	if v2[1] != cfg.Endpoint.shareURL(dev) {
+	if v2[1] != cfg.Endpoint.withSubscriptionNumbers("v2ray").shareURL(dev) {
 		t.Fatal("v2rayN second node must be VLESS Reality")
 	}
 	for _, item := range []struct {
@@ -443,7 +444,7 @@ echo "$!" >"$pidfile"
 				t.Fatal(err)
 			}
 			sbCfg := cfg.Endpoint.singBoxConfig(dev1)
-			tag := clientName(dev1, protoName)
+			tag := cfg.Endpoint.withSubscriptionNumbers("sing-box").subscriptionName(dev1, protoName)
 			set := map[string]any{
 				"inbounds":  sbCfg["inbounds"],
 				"outbounds": sbCfg["outbounds"],
@@ -535,7 +536,7 @@ echo "$!" >"$pidfile"
 		if err != nil {
 			t.Fatal(err)
 		}
-		runMihomoProxy(t, "xhttp", clientName(dev1, protocolVLESSXHTTP))
+		runMihomoProxy(t, "xhttp", cfg.Endpoint.withSubscriptionNumbers("clash").subscriptionName(dev1, protocolVLESSXHTTP))
 		after, err := n.Collect(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -553,7 +554,7 @@ echo "$!" >"$pidfile"
 			if err != nil {
 				t.Fatal(err)
 			}
-			runMihomoProxy(t, strings.ReplaceAll(protoName, " ", "-"), clientName(dev1, protoName))
+			runMihomoProxy(t, strings.ReplaceAll(protoName, " ", "-"), cfg.Endpoint.withSubscriptionNumbers("clash").subscriptionName(dev1, protoName))
 			after, err := n.Collect(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -572,7 +573,7 @@ echo "$!" >"$pidfile"
 			if err != nil {
 				t.Fatal(err)
 			}
-			runMihomoProxy(t, strings.ReplaceAll(protoName, " ", "-"), clientName(dev1, protoName))
+			runMihomoProxy(t, strings.ReplaceAll(protoName, " ", "-"), cfg.Endpoint.withSubscriptionNumbers("clash").subscriptionName(dev1, protoName))
 			after, err := n.Collect(ctx)
 			if err != nil {
 				t.Fatal(err)

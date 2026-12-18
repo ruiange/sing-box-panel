@@ -58,7 +58,7 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 		}
 		switch tc.title {
 		case "":
-			if shadow[i] != endpoint.shareURL(device) {
+			if shadow[i] != endpoint.withSubscriptionNumbers("shadowrocket").shareURL(device) {
 				t.Error("Shadowrocket changed the original VLESS Reality link")
 			}
 		case protocolHy2:
@@ -74,7 +74,7 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 	}
 	single := endpoint
 	single.Profiles = nil
-	if links := single.shadowrocketLinks(device); len(links) != 1 || links[0] != single.shareURL(device) {
+	if links := single.shadowrocketLinks(device); len(links) != 1 || links[0] != single.withSubscriptionNumbers("shadowrocket").shareURL(device) {
 		t.Error("single-protocol Shadowrocket must only contain the original VLESS Reality link")
 	}
 

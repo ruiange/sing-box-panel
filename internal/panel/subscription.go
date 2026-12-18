@@ -24,6 +24,7 @@ type Endpoint struct {
 	Host, ServerName, PublicKey, ShortID string
 	Port                                 int
 	Profiles                             *node.Profiles
+	subscriptionNumbers                  map[string]int
 }
 
 type subscriptionDownload struct {
@@ -228,15 +229,20 @@ func (e Endpoint) shareURL(device store.Device) string {
 		"encryption": {"none"}, "type": {"tcp"}, "security": {"reality"}, "flow": {realityFlow},
 		"sni": {e.ServerName}, "pbk": {e.PublicKey}, "sid": {e.ShortID}, "fp": {"chrome"},
 	}
+	fragment := device.Name
+	if e.subscriptionNumbers != nil {
+		fragment = e.subscriptionName(device, "VLESS Reality")
+	}
 	return (&url.URL{
 		Scheme: "vless", User: url.User(device.UUID), Host: net.JoinHostPort(e.Host, strconv.Itoa(e.Port)),
-		RawQuery: params.Encode(), Fragment: device.Name,
+		RawQuery: params.Encode(), Fragment: fragment,
 	}).String()
 }
 
 func (e Endpoint) clashConfig(device store.Device) map[string]any {
+	e = e.withSubscriptionNumbers("clash")
 	const group = "Sing-Box Panel"
-	name := strings.TrimSpace(device.Name) + " · VLESS"
+	name := e.subscriptionName(device, "VLESS")
 	proxy := map[string]any{
 		"type": "vless", "name": name, "server": e.Host, "port": e.Port, "uuid": device.UUID,
 		"network": "tcp", "tls": true, "udp": true, "flow": realityFlow, "servername": e.ServerName,
@@ -351,6 +357,7 @@ func shadowrocketURL(scheme, authority string, params url.Values, fragment strin
 }
 
 func (e Endpoint) shadowrocketLinks(device store.Device) []string {
+	e = e.withSubscriptionNumbers("shadowrocket")
 	vision := e.shareURL(device)
 	p := e.Profiles
 	if p == nil {
@@ -361,7 +368,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 	pinned := func() url.Values { return url.Values{"peer": {p.TLSName}, "hpkp": {pin}} }
 	reality := func(protocol, obfs, path string, port int) string {
 		return shadowrocketURL("vless", "auto:"+creds.UUID+"@"+e.address(port), url.Values{
-			"remarks": {clientName(device, protocol)}, "path": {path}, "obfs": {obfs}, "tls": {"1"},
+			"remarks": {e.subscriptionName(device, protocol)}, "path": {path}, "obfs": {obfs}, "tls": {"1"},
 			"peer": {e.ServerName}, "alpn": {"h2"}, "pbk": {e.PublicKey}, "sid": {e.ShortID}, "fp": {"chrome"},
 		}, "")
 	}
@@ -377,7 +384,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 	wsTLS.Set("obfs", "websocket")
 	wsTLS.Set("obfsParam", p.TLSName)
 	wsTLS.Set("path", p.WSPath)
-	wsTLS.Set("remarks", clientName(device, protocolVLESS))
+	wsTLS.Set("remarks", e.subscriptionName(device, protocolVLESS))
 	anyTLS := pinned()
 	anyTLS.Set("udp", "1")
 	naive2, naive3 := pinned(), pinned()
@@ -388,7 +395,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 	naive3.Set("padding", "1")
 	vlessTLS := pinned()
 	vlessTLS.Set("tls", "1")
-	vlessTLS.Set("remarks", clientName(device, protocolVLESSTLS))
+	vlessTLS.Set("remarks", e.subscriptionName(device, protocolVLESSTLS))
 	trojanWS := pinned()
 	trojanWS.Set("obfs", "websocket")
 	trojanWS.Set("path", p.WSPath)
@@ -402,7 +409,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 	vlessHU.Set("obfs", "httpupgrade")
 	vlessHU.Set("path", p.HTTPUpgradePath)
 	vlessHU.Set("obfsParam", p.TLSName)
-	vlessHU.Set("remarks", clientName(device, protocolVLESSHTTPUpgrade))
+	vlessHU.Set("remarks", e.subscriptionName(device, protocolVLESSHTTPUpgrade))
 	hy1 := pinned()
 	hy1.Set("auth", creds.Hysteria)
 	hy1.Set("upmbps", strconv.Itoa(node.DefaultHysteriaMbps))
@@ -419,33 +426,33 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 		protocolVLESSHTTPUpgrade, protocolHysteria, protocolHTTPSProxy, protocolSnellV5, protocolSnellV6,
 	}
 	links := []string{
-		userURL("hysteria2", url.User(creds.Hysteria2), e.address(p.Hysteria2), hy2, clientName(device, protocolHy2)),
+		userURL("hysteria2", url.User(creds.Hysteria2), e.address(p.Hysteria2), hy2, e.subscriptionName(device, protocolHy2)),
 		vision,
 		// Shadowrocket uses password:uuid for TUIC.
-		userURL("tuic", url.UserPassword(creds.TUIC, creds.UUID), e.address(p.TUIC), tuic, clientName(device, protocolTUIC)),
-		userURL("anytls", url.User(creds.AnyTLS), e.address(p.AnyTLS), anyTLS, clientName(device, protocolAnyTLS)),
-		userURL("trojan", url.User(creds.Trojan), e.address(p.Trojan), pinned(), clientName(device, protocolTrojan)),
+		userURL("tuic", url.UserPassword(creds.TUIC, creds.UUID), e.address(p.TUIC), tuic, e.subscriptionName(device, protocolTUIC)),
+		userURL("anytls", url.User(creds.AnyTLS), e.address(p.AnyTLS), anyTLS, e.subscriptionName(device, protocolAnyTLS)),
+		userURL("trojan", url.User(creds.Trojan), e.address(p.Trojan), pinned(), e.subscriptionName(device, protocolTrojan)),
 		shadowrocketURL("ss", node.ShadowsocksMethod+":"+p.ShadowSSBaseKey+":"+creds.ShadowSS+"@"+e.address(p.ShadowTLS), url.Values{
 			"shadow-tls": {base64.StdEncoding.EncodeToString(shadowPlugin)}, "uot": {"2"},
-		}, clientName(device, protocolShadow)),
-		shadowrocketURL("ss", node.ShadowsocksMethod+":"+p.SSBaseKey+":"+creds.Shadowsocks+"@"+e.address(p.Shadowsocks), nil, clientName(device, protocolSS)),
+		}, e.subscriptionName(device, protocolShadow)),
+		shadowrocketURL("ss", node.ShadowsocksMethod+":"+p.SSBaseKey+":"+creds.Shadowsocks+"@"+e.address(p.Shadowsocks), nil, e.subscriptionName(device, protocolSS)),
 		shadowrocketURL("vmess", "aes-128-gcm:"+creds.VMessUUID+"@"+e.address(p.VMessWS), url.Values{
-			"remarks": {clientName(device, protocolVMess)}, "obfs": {"websocket"}, "path": {p.WSPath}, "obfsParam": {e.Host}, "alterId": {"0"},
+			"remarks": {e.subscriptionName(device, protocolVMess)}, "obfs": {"websocket"}, "path": {p.WSPath}, "obfsParam": {e.Host}, "alterId": {"0"},
 		}, ""),
 		shadowrocketURL("vless", "auto:"+creds.UUID+"@"+e.address(p.VLESSWSTLS), wsTLS, ""),
 		reality(protocolH2, "h2", p.WSPath, p.H2Reality),
 		reality(protocolGRPC, "grpc", p.GRPCService, p.GRPCReality),
-		shadowrocketURL("http2", creds.Username+":"+creds.Naive+"@"+e.address(p.NaiveHTTP2), naive2, clientName(device, protocolNaive2)),
-		shadowrocketURL("http3", creds.Username+":"+creds.Naive+"@"+e.address(p.NaiveHTTP3), naive3, clientName(device, protocolNaive3)),
+		shadowrocketURL("http2", creds.Username+":"+creds.Naive+"@"+e.address(p.NaiveHTTP2), naive2, e.subscriptionName(device, protocolNaive2)),
+		shadowrocketURL("http3", creds.Username+":"+creds.Naive+"@"+e.address(p.NaiveHTTP3), naive3, e.subscriptionName(device, protocolNaive3)),
 		// Appended new protocols (Batch 1 & Batch 2).
 		shadowrocketURL("vless", "auto:"+creds.UUID+"@"+e.address(p.VLESSTLS), vlessTLS, ""),
-		userURL("trojan", url.User(creds.Trojan), e.address(p.TrojanWSTLS), trojanWS, clientName(device, protocolTrojanWS)),
-		userURL("trojan", url.User(creds.Trojan), e.address(p.TrojanGRPCTLS), trojanGRPC, clientName(device, protocolTrojanGRPC)),
+		userURL("trojan", url.User(creds.Trojan), e.address(p.TrojanWSTLS), trojanWS, e.subscriptionName(device, protocolTrojanWS)),
+		userURL("trojan", url.User(creds.Trojan), e.address(p.TrojanGRPCTLS), trojanGRPC, e.subscriptionName(device, protocolTrojanGRPC)),
 		shadowrocketURL("vless", "auto:"+creds.UUID+"@"+e.address(p.VLESSHTTPUpgradeTLS), vlessHU, ""),
-		userURL("hysteria", nil, e.address(p.Hysteria), hy1, clientName(device, protocolHysteria)),
-		shadowrocketURL("https", creds.Username+":"+creds.HTTPProxy+"@"+e.address(p.HTTPSProxy), pinned(), clientName(device, protocolHTTPSProxy)),
-		userURL("snell", nil, e.address(p.SnellV5), snell5, clientName(device, protocolSnellV5)),
-		userURL("snell", nil, e.address(p.SnellV6), snell6, clientName(device, protocolSnellV6)),
+		userURL("hysteria", nil, e.address(p.Hysteria), hy1, e.subscriptionName(device, protocolHysteria)),
+		shadowrocketURL("https", creds.Username+":"+creds.HTTPProxy+"@"+e.address(p.HTTPSProxy), pinned(), e.subscriptionName(device, protocolHTTPSProxy)),
+		userURL("snell", nil, e.address(p.SnellV5), snell5, e.subscriptionName(device, protocolSnellV5)),
+		userURL("snell", nil, e.address(p.SnellV6), snell6, e.subscriptionName(device, protocolSnellV6)),
 	}
 	if p.WireGuard > 0 && p.WireGuardPublicKey != "" {
 		wg := url.Values{
@@ -456,7 +463,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 			"mtu":          {strconv.Itoa(node.DefaultWireGuardMTU)},
 			"udp":          {"1"},
 		}
-		links = append(links, userURL("wg", nil, e.address(p.WireGuard), wg, clientName(device, protocolWireGuard)))
+		links = append(links, userURL("wg", nil, e.address(p.WireGuard), wg, e.subscriptionName(device, protocolWireGuard)))
 		protocols = append(protocols, protocolWireGuard)
 	}
 	if p.ServiceEnabled(node.ServiceXray) {
@@ -466,7 +473,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 		xhttp.Set("path", p.XHTTPPath)
 		xhttp.Set("obfsParam", p.TLSName)
 		xhttp.Set("mode", "auto")
-		xhttp.Set("remarks", clientName(device, protocolVLESSXHTTP))
+		xhttp.Set("remarks", e.subscriptionName(device, protocolVLESSXHTTP))
 		links = append(links, shadowrocketURL("vless", "auto:"+creds.UUID+"@"+e.address(p.VLESSXHTTP), xhttp, ""))
 		protocols = append(protocols, protocolVLESSXHTTP)
 	}
@@ -477,7 +484,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 			"congestion_control":      {"bbr"},
 			"pinned_certchain_sha256": {e.leafCertSHA256Base64()},
 		}
-		links = append(links, userURL("juicity", url.UserPassword(creds.UUID, creds.Juicity), e.address(p.Juicity), juicityParams, clientName(device, protocolJuicity)))
+		links = append(links, userURL("juicity", url.UserPassword(creds.UUID, creds.Juicity), e.address(p.Juicity), juicityParams, e.subscriptionName(device, protocolJuicity)))
 		protocols = append(protocols, protocolJuicity)
 	}
 	return orderSubscriptionLinks(links, protocols)
@@ -490,6 +497,7 @@ func v2rayCustomLink(scheme string, data clientConfig) string {
 }
 
 func (e Endpoint) v2rayLinks(device store.Device) []string {
+	e = e.withSubscriptionNumbers("v2ray")
 	links := []string{e.shareURL(device)}
 	p := e.Profiles
 	if p == nil {
@@ -506,16 +514,16 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 	certificate := strings.TrimSpace(p.TLSCertificatePEM)
 	profile := func(configType, port int, name, password string) clientConfig {
 		return clientConfig{
-			"ConfigType": configType, "CoreType": 24, "Remarks": clientName(device, name), "Address": e.Host,
+			"ConfigType": configType, "CoreType": 24, "Remarks": e.subscriptionName(device, name), "Address": e.Host,
 			"Port": port, "Password": password, "StreamSecurity": "tls", "AllowInsecure": "false", "Sni": p.TLSName, "Cert": certificate,
 		}
 	}
 	grpcURL := userURL("vless", url.User(creds.UUID), e.address(p.GRPCReality), url.Values{
 		"encryption": {"none"}, "type": {"grpc"}, "serviceName": {p.GRPCService}, "mode": {"gun"}, "security": {"reality"},
 		"sni": {e.ServerName}, "pbk": {e.PublicKey}, "sid": {e.ShortID}, "fp": {"chrome"}, "alpn": {"h2"},
-	}, clientName(device, protocolGRPC))
+	}, e.subscriptionName(device, protocolGRPC))
 	vmess, _ := json.Marshal(clientConfig{
-		"v": "2", "ps": clientName(device, protocolVMess), "add": e.Host, "port": strconv.Itoa(p.VMessWS),
+		"v": "2", "ps": e.subscriptionName(device, protocolVMess), "add": e.Host, "port": strconv.Itoa(p.VMessWS),
 		"id": creds.VMessUUID, "aid": "0", "scy": "aes-128-gcm", "net": "ws", "type": "none", "host": e.Host, "path": p.WSPath,
 	})
 	tuic := profile(8, p.TUIC, protocolTUIC, creds.TUIC)
@@ -535,12 +543,12 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 	shadowOuter, shadowInner := e.singBoxShadow(creds, shadowOuterTag, shadowInnerTag)
 	delete(shadowInner, "detour")
 	shadowOut := v2rayCustomLink("shadowtls", clientConfig{"ConfigType": 13, "CoreType": 24, "IndexId": shadowOuterTag,
-		"Remarks": clientName(device, "ShadowTLS transport"), "CustomOutboundObj": shadowOuter})
+		"Remarks": e.subscriptionName(device, "ShadowTLS transport"), "CustomOutboundObj": shadowOuter})
 	shadowSS := v2rayCustomLink("shadowsocks", clientConfig{"ConfigType": 13, "CoreType": 24, "IndexId": shadowInnerTag,
-		"Remarks": clientName(device, "ShadowTLS Shadowsocks"), "CustomOutboundObj": shadowInner})
+		"Remarks": e.subscriptionName(device, "ShadowTLS Shadowsocks"), "CustomOutboundObj": shadowInner})
 	shadowChain := v2rayCustomLink("proxychain", clientConfig{"ConfigType": 102, "CoreType": 24,
-		"Remarks": clientName(device, protocolShadow), "ProtoExtraObj": clientConfig{"ChildItems": shadowOuterTag + "," + shadowInnerTag}})
-	h2 := v2rayCustomLink("vless", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": clientName(device, protocolH2),
+		"Remarks": e.subscriptionName(device, protocolShadow), "ProtoExtraObj": clientConfig{"ChildItems": shadowOuterTag + "," + shadowInnerTag}})
+	h2 := v2rayCustomLink("vless", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": e.subscriptionName(device, protocolH2),
 		"CustomOutboundObj": e.singBoxH2(creds, "h2-reality")})
 	vlessTLS := profile(5, p.VLESSTLS, protocolVLESSTLS, creds.UUID)
 	vlessTLS["Network"] = "raw"
@@ -553,18 +561,18 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 	vlessHU := profile(5, p.VLESSHTTPUpgradeTLS, protocolVLESSHTTPUpgrade, creds.UUID)
 	vlessHU["Network"] = "httpupgrade"
 	vlessHU["TransportExtraObj"] = clientConfig{"Path": p.HTTPUpgradePath, "Host": p.TLSName}
-	hy1 := v2rayCustomLink("hysteria", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": clientName(device, protocolHysteria),
+	hy1 := v2rayCustomLink("hysteria", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": e.subscriptionName(device, protocolHysteria),
 		"CustomOutboundObj": e.singBoxHysteria1(creds, "hysteria")})
-	httpsProxy := v2rayCustomLink("http", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": clientName(device, protocolHTTPSProxy),
+	httpsProxy := v2rayCustomLink("http", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": e.subscriptionName(device, protocolHTTPSProxy),
 		"CustomOutboundObj": e.singBoxHTTPSProxy(creds, "https-proxy")})
-	snell5 := v2rayCustomLink("snell", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": clientName(device, protocolSnellV5),
+	snell5 := v2rayCustomLink("snell", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": e.subscriptionName(device, protocolSnellV5),
 		"CustomOutboundObj": e.singBoxSnellV5(creds, "snell-v5")})
-	snell6 := v2rayCustomLink("snell", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": clientName(device, protocolSnellV6),
+	snell6 := v2rayCustomLink("snell", clientConfig{"ConfigType": 13, "CoreType": 24, "Remarks": e.subscriptionName(device, protocolSnellV6),
 		"CustomOutboundObj": e.singBoxSnellV6(creds, "snell-v6")})
 	links = append(links,
 		v2rayCustomLink("hysteria2", profile(7, p.Hysteria2, protocolHy2, creds.Hysteria2)), v2rayCustomLink("tuic", tuic),
 		shadowOut, shadowSS, shadowChain,
-		userURL("ss", url.UserPassword(node.ShadowsocksMethod, p.SSBaseKey+":"+creds.Shadowsocks), e.address(p.Shadowsocks), nil, clientName(device, protocolSS)),
+		userURL("ss", url.UserPassword(node.ShadowsocksMethod, p.SSBaseKey+":"+creds.Shadowsocks), e.address(p.Shadowsocks), nil, e.subscriptionName(device, protocolSS)),
 		v2rayCustomLink("trojan", trojan), "vmess://"+base64.StdEncoding.EncodeToString(vmess), v2rayCustomLink("vless", vlessWS),
 		h2, grpcURL, v2rayCustomLink("anytls", profile(11, p.AnyTLS, protocolAnyTLS, creds.AnyTLS)),
 		v2rayCustomLink("naive", naive2), v2rayCustomLink("naive", naive3),
@@ -578,7 +586,7 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 			"address":      {creds.WireGuardIPv4 + "/32," + creds.WireGuardIPv6 + "/128"},
 			"mtu":          {strconv.Itoa(node.DefaultWireGuardMTU)},
 		}
-		links = append(links, userURL("wireguard", url.User(creds.WireGuardPrivateKey), e.address(p.WireGuard), wgParams, clientName(device, protocolWireGuard)))
+		links = append(links, userURL("wireguard", url.User(creds.WireGuardPrivateKey), e.address(p.WireGuard), wgParams, e.subscriptionName(device, protocolWireGuard)))
 		protocols = append(protocols, protocolWireGuard)
 	}
 	if p.ServiceEnabled(node.ServiceXray) {
@@ -596,7 +604,7 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 			"pinned_certchain_sha256": {e.leafCertSHA256Base64()},
 			"allow_insecure":          {"0"},
 		}
-		links = append(links, userURL("juicity", url.UserPassword(creds.UUID, creds.Juicity), e.address(p.Juicity), juicityParams, clientName(device, protocolJuicity)))
+		links = append(links, userURL("juicity", url.UserPassword(creds.UUID, creds.Juicity), e.address(p.Juicity), juicityParams, e.subscriptionName(device, protocolJuicity)))
 		protocols = append(protocols, protocolJuicity)
 	}
 	return orderSubscriptionLinks(links, protocols)
@@ -675,20 +683,21 @@ func (e Endpoint) singBoxSnellV6(c node.Credentials, tag string) clientConfig {
 }
 
 func (e Endpoint) singBoxConfig(device store.Device) map[string]any {
+	e = e.withSubscriptionNumbers("sing-box")
 	p := e.Profiles
-	realityTag := "proxy"
-	if p != nil {
-		realityTag = clientName(device, "VLESS Reality")
-	}
+	realityTag := e.subscriptionName(device, "VLESS Reality")
 	reality := boxOutbound("vless", realityTag, e.Host, e.Port, clientConfig{
 		"uuid": device.UUID, "flow": realityFlow, "tls": e.singBoxRealityTLS(),
 	})
 	outbounds := []clientConfig{reality}
 	var endpoints []clientConfig
 	final := "proxy"
+	if p == nil {
+		final = realityTag
+	}
 	if p != nil {
 		c := deviceCredentials(device)
-		name := func(protocol string) string { return clientName(device, protocol) }
+		name := func(protocol string) string { return e.subscriptionName(device, protocol) }
 		outer, inner := e.singBoxShadow(c, "shadowtls-transport", name(protocolShadow))
 		ws := clientConfig{"type": "ws", "path": p.WSPath}
 		grpcTLS := e.singBoxRealityTLS()
@@ -811,7 +820,7 @@ func (e Endpoint) clashAdditional(device store.Device) []clientConfig {
 	c := deviceCredentials(device)
 	leafPin := e.leafFingerprint()
 	entry := func(protocol, title string, port int, fields clientConfig) clientConfig {
-		fields["name"], fields["type"], fields["server"], fields["port"] = clientName(device, title), protocol, e.Host, port
+		fields["name"], fields["type"], fields["server"], fields["port"] = e.subscriptionName(device, title), protocol, e.Host, port
 		fields["udp"] = true
 		return fields
 	}
@@ -963,7 +972,7 @@ func (e Endpoint) trustTunnelConfig(device store.Device, proto string) string {
 		Password:         c.TrustTunnel,
 		CertificatePEM:   strings.TrimSpace(p.TLSCertificatePEM),
 		UpstreamProtocol: proto,
-		Name:             clientName(device, title),
+		Name:             e.subscriptionName(device, title),
 	})
 }
 
@@ -979,10 +988,10 @@ func (e Endpoint) trustTunnelDeepLinks(device store.Device) string {
 	}
 	h2 := base
 	h2.UpstreamProtocol = "http2"
-	h2.Name = clientName(device, protocolTrustTunnelH2)
+	h2.Name = e.subscriptionName(device, protocolTrustTunnelH2)
 	h3 := base
 	h3.UpstreamProtocol = "http3"
-	h3.Name = clientName(device, protocolTrustTunnelH3)
+	h3.Name = e.subscriptionName(device, protocolTrustTunnelH3)
 	return encodeTrustTunnelDeepLink(h2) + "\n" + encodeTrustTunnelDeepLink(h3) + "\n"
 }
 
@@ -991,7 +1000,7 @@ func (e Endpoint) masqueProfile(device store.Device) clientConfig {
 	c := deviceCredentials(device)
 	authority := e.address(p.MASQUE)
 	return clientConfig{
-		"name":                  clientName(device, "MASQUE"),
+		"name":                  e.subscriptionName(device, "MASQUE"),
 		"server":                e.Host,
 		"port":                  p.MASQUE,
 		"serverName":            p.TLSName,
@@ -1017,7 +1026,7 @@ func (e Endpoint) masqueProfile(device store.Device) clientConfig {
 		},
 		"singBoxV115Endpoint": clientConfig{
 			"type":        "masque-client",
-			"tag":         clientName(device, "MASQUE"),
+			"tag":         e.subscriptionName(device, "MASQUE"),
 			"server":      e.Host,
 			"server_port": p.MASQUE,
 			"username":    c.Username,
