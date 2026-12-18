@@ -243,13 +243,14 @@ func (e Endpoint) clashConfig(device store.Device) map[string]any {
 		"client-fingerprint": "chrome", "reality-opts": map[string]any{"public-key": e.PublicKey, "short-id": e.ShortID},
 	}
 	proxies := []clientConfig{proxy}
-	names := []string{name}
 	if e.Profiles != nil {
 		extra := e.clashAdditional(device)
-		for _, node := range extra {
-			names = append(names, node["name"].(string))
-		}
 		proxies = append(proxies, extra...)
+	}
+	orderSubscriptionConfigs(proxies, "name", device)
+	names := make([]string, 0, len(proxies))
+	for _, proxy := range proxies {
+		names = append(names, proxy["name"].(string))
 	}
 	return map[string]any{
 		"mixed-port": 7890, "allow-lan": false, "mode": "rule", "log-level": "info",
@@ -410,8 +411,13 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 	hy1.Set("protocol", "udp")
 	snell5 := url.Values{"psk": {p.SnellV5PSK}, "version": {"5"}, "userkey": {creds.SnellV5}, "obfs": {"none"}}
 	snell6 := url.Values{"psk": {p.SnellV6PSK}, "version": {"6"}, "userkey": {creds.SnellV6}, "mode": {"default"}}
-	// Shadowrocket subscription order is independent of the node port order.
-	// Existing top-5 and relative order of the original 13 items are preserved.
+	// Protocol names parallel the links below and determine display priority.
+	protocols := []string{
+		protocolHy2, "VLESS Reality", protocolTUIC, protocolAnyTLS, protocolTrojan,
+		protocolShadow, protocolSS, protocolVMess, protocolVLESS, protocolH2, protocolGRPC,
+		protocolNaive2, protocolNaive3, protocolVLESSTLS, protocolTrojanWS, protocolTrojanGRPC,
+		protocolVLESSHTTPUpgrade, protocolHysteria, protocolHTTPSProxy, protocolSnellV5, protocolSnellV6,
+	}
 	links := []string{
 		userURL("hysteria2", url.User(creds.Hysteria2), e.address(p.Hysteria2), hy2, clientName(device, protocolHy2)),
 		vision,
@@ -451,6 +457,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 			"udp":          {"1"},
 		}
 		links = append(links, userURL("wg", nil, e.address(p.WireGuard), wg, clientName(device, protocolWireGuard)))
+		protocols = append(protocols, protocolWireGuard)
 	}
 	if p.ServiceEnabled(node.ServiceXray) {
 		xhttp := pinned()
@@ -461,6 +468,7 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 		xhttp.Set("mode", "auto")
 		xhttp.Set("remarks", clientName(device, protocolVLESSXHTTP))
 		links = append(links, shadowrocketURL("vless", "auto:"+creds.UUID+"@"+e.address(p.VLESSXHTTP), xhttp, ""))
+		protocols = append(protocols, protocolVLESSXHTTP)
 	}
 	if p.ServiceEnabled(node.ServiceJuicity) {
 		juicityParams := url.Values{
@@ -470,8 +478,9 @@ func (e Endpoint) shadowrocketLinks(device store.Device) []string {
 			"pinned_certchain_sha256": {e.leafCertSHA256Base64()},
 		}
 		links = append(links, userURL("juicity", url.UserPassword(creds.UUID, creds.Juicity), e.address(p.Juicity), juicityParams, clientName(device, protocolJuicity)))
+		protocols = append(protocols, protocolJuicity)
 	}
-	return links
+	return orderSubscriptionLinks(links, protocols)
 }
 
 func v2rayCustomLink(scheme string, data clientConfig) string {
@@ -485,6 +494,13 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 	p := e.Profiles
 	if p == nil {
 		return links
+	}
+	protocols := []string{
+		"VLESS Reality", protocolHy2, protocolTUIC,
+		protocolShadow, protocolShadow, protocolShadow, protocolSS, protocolTrojan,
+		protocolVMess, protocolVLESS, protocolH2, protocolGRPC, protocolAnyTLS,
+		protocolNaive2, protocolNaive3, protocolVLESSTLS, protocolTrojanWS, protocolTrojanGRPC,
+		protocolVLESSHTTPUpgrade, protocolHysteria, protocolHTTPSProxy, protocolSnellV5, protocolSnellV6,
 	}
 	creds := deviceCredentials(device)
 	certificate := strings.TrimSpace(p.TLSCertificatePEM)
@@ -563,6 +579,7 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 			"mtu":          {strconv.Itoa(node.DefaultWireGuardMTU)},
 		}
 		links = append(links, userURL("wireguard", url.User(creds.WireGuardPrivateKey), e.address(p.WireGuard), wgParams, clientName(device, protocolWireGuard)))
+		protocols = append(protocols, protocolWireGuard)
 	}
 	if p.ServiceEnabled(node.ServiceXray) {
 		xhttp := profile(5, p.VLESSXHTTP, protocolVLESSXHTTP, creds.UUID)
@@ -570,6 +587,7 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 		xhttp["Network"] = "xhttp"
 		xhttp["TransportExtraObj"] = clientConfig{"Path": p.XHTTPPath, "Host": p.TLSName, "Mode": "auto"}
 		links = append(links, v2rayCustomLink("vless", xhttp))
+		protocols = append(protocols, protocolVLESSXHTTP)
 	}
 	if p.ServiceEnabled(node.ServiceJuicity) {
 		juicityParams := url.Values{
@@ -579,8 +597,9 @@ func (e Endpoint) v2rayLinks(device store.Device) []string {
 			"allow_insecure":          {"0"},
 		}
 		links = append(links, userURL("juicity", url.UserPassword(creds.UUID, creds.Juicity), e.address(p.Juicity), juicityParams, clientName(device, protocolJuicity)))
+		protocols = append(protocols, protocolJuicity)
 	}
-	return links
+	return orderSubscriptionLinks(links, protocols)
 }
 
 func boxOutbound(protocol, tag, host string, port int, options clientConfig) clientConfig {
@@ -720,6 +739,7 @@ func (e Endpoint) singBoxConfig(device store.Device) map[string]any {
 			e.singBoxSnellV5(c, name(protocolSnellV5)),
 			e.singBoxSnellV6(c, name(protocolSnellV6)),
 		)
+		orderSubscriptionConfigs(outbounds, "tag", device)
 		choices := make([]string, 0, len(outbounds)+4)
 		for _, outbound := range outbounds {
 			choices = append(choices, outbound["tag"].(string))
@@ -768,6 +788,7 @@ func (e Endpoint) singBoxConfig(device store.Device) map[string]any {
 			endpoints = append(endpoints, ovpnEndpoint(protocolOpenVPNUDP, "udp"), ovpnEndpoint(protocolOpenVPNTCP, "tcp"))
 			choices = append(choices, udpTag, tcpTag)
 		}
+		orderSubscriptionNames(choices, device)
 		outbounds = append(outbounds, outer, clientConfig{"type": "selector", "tag": final, "outbounds": choices, "default": realityTag})
 	}
 	result := clientConfig{

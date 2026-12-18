@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ruiange/sing-box-panel/internal/node/v2raywire"
@@ -58,13 +59,13 @@ func (n *Node) getStartWindow(ctx context.Context) (startWindow, error) {
 	}, nil
 }
 
-func (n *Node) collect(ctx context.Context) (Snapshot, error) {
+func (n *Node) collectPrimary(ctx context.Context) (ServiceSnapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, sampleTimeout)
 	defer cancel()
 
 	before, err := n.getStartWindow(ctx)
 	if err != nil {
-		return Snapshot{}, err
+		return ServiceSnapshot{}, err
 	}
 
 	requestedAt := time.Now()
@@ -74,53 +75,85 @@ func (n *Node) collect(ctx context.Context) (Snapshot, error) {
 		"outbound>>>" + counterWGOutboundPrefix,
 	}}
 	if err := n.conn.Invoke(ctx, statsService+"QueryStats", request, &response); err != nil {
-		return Snapshot{}, fmt.Errorf("读取 sing-box 流量计数: %w", err)
+		return ServiceSnapshot{}, fmt.Errorf("读取 sing-box 流量计数: %w", err)
 	}
 	readAt := requestedAt.Add(time.Since(requestedAt) / 2)
 
 	after, err := n.getStartWindow(ctx)
 	if err != nil {
-		return Snapshot{}, err
+		return ServiceSnapshot{}, err
 	}
 	earliest := maxTime(before.earliest, after.earliest)
 	latest := minTime(before.latest, after.latest)
 	if latest.Before(earliest) {
-		return Snapshot{}, errors.New("流量采集期间 sing-box 统计服务已重建")
+		return ServiceSnapshot{}, errors.New("流量采集期间 sing-box 统计服务已重建")
 	}
 	counters, err := parseCounters(response.GetStat())
 	if err != nil {
-		return Snapshot{}, err
+		return ServiceSnapshot{}, err
 	}
-	primary := ServiceSnapshot{
+	return ServiceSnapshot{
 		ServiceID: ServiceSingBox,
 		StartedAt: earliest.Add(latest.Sub(earliest) / 2),
 		ReadAt:    readAt,
 		Counters:  counters,
-	}
+	}, nil
+}
+
+// Collect services independently so an unavailable core cannot discard the
+// counters of healthy cores. A non-nil error still signals an incomplete sample.
+func (n *Node) collect(ctx context.Context) (Snapshot, error) {
 	if len(n.aux) == 0 {
+		primary, err := n.collectPrimary(ctx)
+		if err != nil {
+			return Snapshot{}, err
+		}
 		return Snapshot{
 			StartedAt: primary.StartedAt,
 			ReadAt:    primary.ReadAt,
 			Counters:  primary.Counters,
 		}, nil
 	}
-	services := make([]ServiceSnapshot, 0, 1+len(n.aux))
-	services = append(services, primary)
-	merged := make(map[string]Counters, len(primary.Counters))
-	for id, c := range primary.Counters {
-		merged[id] = c
+	type result struct {
+		snapshot ServiceSnapshot
+		err      error
 	}
-	latestRead := primary.ReadAt
-	for _, rt := range n.aux {
-		auxSnap, err := rt.collect(ctx)
-		if err != nil {
-			return Snapshot{}, err
+	results := make([]result, 1+len(n.aux))
+	var wg sync.WaitGroup
+	wg.Add(len(results))
+	go func() {
+		defer wg.Done()
+		results[0].snapshot, results[0].err = n.collectPrimary(ctx)
+	}()
+	for i, rt := range n.aux {
+		go func() {
+			defer wg.Done()
+			results[i+1].snapshot, results[i+1].err = rt.collect(ctx)
+		}()
+	}
+	wg.Wait()
+	services := make([]ServiceSnapshot, 0, len(results))
+	merged := make(map[string]Counters)
+	var latestRead, primaryStart time.Time
+	var collectErr error
+	for i, res := range results {
+		if res.err != nil {
+			id := ServiceSingBox
+			if i > 0 {
+				id = n.aux[i-1].cfg.ID
+			}
+			collectErr = errors.Join(collectErr, fmt.Errorf("%s 采集失败: %w", id, res.err))
+			continue
 		}
-		services = append(services, auxSnap)
-		if auxSnap.ReadAt.After(latestRead) {
-			latestRead = auxSnap.ReadAt
+		svc := res.snapshot
+		services = append(services, svc)
+		if i == 0 {
+			primaryStart = svc.StartedAt
 		}
-		for id, c := range auxSnap.Counters {
+		if svc.ReadAt.After(latestRead) {
+			latestRead = svc.ReadAt
+		}
+		for id, c := range svc.Counters {
 			cur := merged[id]
 			cur.Upload += c.Upload
 			cur.Download += c.Download
@@ -128,11 +161,11 @@ func (n *Node) collect(ctx context.Context) (Snapshot, error) {
 		}
 	}
 	return Snapshot{
-		StartedAt: primary.StartedAt,
+		StartedAt: primaryStart,
 		ReadAt:    latestRead,
 		Counters:  merged,
 		Services:  services,
-	}, nil
+	}, collectErr
 }
 
 func parseCounters(stats []*v2raywire.Stat) (map[string]Counters, error) {

@@ -44,10 +44,10 @@ func TestMultiProtocolSubscriptionFormats(t *testing.T) {
 	}
 	for i, tc := range []struct{ scheme, title string }{
 		{"hysteria2", protocolHy2}, {"vless", ""}, {"tuic", protocolTUIC}, {"anytls", protocolAnyTLS}, {"trojan", protocolTrojan},
-		{"ss", protocolShadow}, {"ss", protocolSS}, {"vmess", protocolVMess}, {"vless", protocolVLESS},
-		{"vless", protocolH2}, {"vless", protocolGRPC}, {"http2", protocolNaive2}, {"http3", protocolNaive3},
-		{"vless", protocolVLESSTLS}, {"trojan", protocolTrojanWS}, {"trojan", protocolTrojanGRPC}, {"vless", protocolVLESSHTTPUpgrade},
-		{"hysteria", protocolHysteria}, {"https", protocolHTTPSProxy}, {"snell", protocolSnellV5}, {"snell", protocolSnellV6},
+		{"vless", protocolH2}, {"vless", protocolGRPC}, {"vless", protocolVLESS},
+		{"vless", protocolVLESSTLS}, {"vless", protocolVLESSHTTPUpgrade}, {"trojan", protocolTrojanWS}, {"trojan", protocolTrojanGRPC},
+		{"ss", protocolShadow}, {"ss", protocolSS}, {"vmess", protocolVMess}, {"hysteria", protocolHysteria},
+		{"snell", protocolSnellV6}, {"snell", protocolSnellV5}, {"http2", protocolNaive2}, {"http3", protocolNaive3}, {"https", protocolHTTPSProxy},
 		{"wg", protocolWireGuard},
 	} {
 		if !strings.HasPrefix(shadow[i], tc.scheme+"://") {

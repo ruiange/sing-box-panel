@@ -98,11 +98,16 @@ func (s *Service) sampleLocked(ctx context.Context, persist bool) error {
 	if s.node == nil {
 		return nil
 	}
-	snapshot, err := s.node.Collect(ctx)
-	if err != nil {
+	snapshot, collectErr := s.node.Collect(ctx)
+	if collectErr != nil {
 		s.live.invalidate()
 		s.status = "error"
-		return err
+		if len(snapshot.Services) == 0 {
+			return collectErr
+		}
+		// Persist healthy services even during an outage. Keep live rates
+		// unknown and return the error to callers changing device credentials.
+		return errors.Join(collectErr, s.persistTrafficLocked(ctx, snapshot, nil))
 	}
 	s.live.record(snapshot, s.activeIDs)
 	if !persist && snapshot.ReadAt.Sub(s.lastPersisted) < s.cfg.PollInterval {
@@ -110,6 +115,17 @@ func (s *Service) sampleLocked(ctx context.Context, persist bool) error {
 		return nil
 	}
 	activity := s.live.pendingActivity()
+	if err := s.persistTrafficLocked(ctx, snapshot, activity); err != nil {
+		s.status = "error"
+		return err
+	}
+	s.live.markActivityPersisted()
+	s.lastPersisted = snapshot.ReadAt
+	s.status = "ok"
+	return nil
+}
+
+func (s *Service) persistTrafficLocked(ctx context.Context, snapshot node.Snapshot, activity map[string]time.Time) error {
 	var recordErr error
 	if len(snapshot.Services) > 0 {
 		svcSnapshots := make([]store.ServiceTrafficSnapshot, 0, len(snapshot.Services))
@@ -133,14 +149,7 @@ func (s *Service) sampleLocked(ctx context.Context, persist bool) error {
 		}
 		recordErr = s.store.RecordTrafficWithActivity(ctx, snapshot.ReadAt, snapshot.StartedAt, stats, s.cfg.Zone, activity)
 	}
-	if recordErr != nil {
-		s.status = "error"
-		return recordErr
-	}
-	s.live.markActivityPersisted()
-	s.lastPersisted = snapshot.ReadAt
-	s.status = "ok"
-	return nil
+	return recordErr
 }
 
 func (s *Service) applyLocked(ctx context.Context) error {

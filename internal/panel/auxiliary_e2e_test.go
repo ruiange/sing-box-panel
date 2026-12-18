@@ -101,12 +101,29 @@ func TestAll28ProtocolsSubscriptionAndMihomoValidation(t *testing.T) {
 	if len(choices) != 24 {
 		t.Fatalf("sing-box selectable nodes = %d, want 24 (%v)", len(choices), choices)
 	}
+	topFive := []string{protocolHy2, "VLESS Reality", protocolTUIC, protocolAnyTLS, protocolTrojan}
+	for i, protocol := range topFive {
+		if choices[i] != clientName(dev, protocol) {
+			t.Fatalf("sing-box priority %d = %q, want %q", i, choices[i], clientName(dev, protocol))
+		}
+	}
 
 	// 2. Clash/Mihomo: 11 legacy + 7 Batch1/2 + 1 WG + 1 XHTTP + 2 Mieru + 2 TrustTunnel = 24 proxies.
 	clashDoc := cfg.Endpoint.clashConfig(dev)
 	proxies := clashDoc["proxies"].([]clientConfig)
 	if len(proxies) != 24 {
 		t.Fatalf("Clash/Mihomo proxy count = %d, want 24", len(proxies))
+	}
+	group := clashDoc["proxy-groups"].([]any)[0].(map[string]any)
+	groupNames := group["proxies"].([]string)
+	for i, protocol := range topFive {
+		if protocol == "VLESS Reality" {
+			protocol = "VLESS"
+		}
+		want := clientName(dev, protocol)
+		if proxies[i]["name"] != want || groupNames[i] != want {
+			t.Fatalf("Clash priority %d: proxy=%v group=%v want=%s", i, proxies[i]["name"], groupNames[i], want)
+		}
 	}
 	if binary := os.Getenv("TEST_MIHOMO_BINARY"); binary != "" {
 		mDir := t.TempDir()
@@ -139,6 +156,17 @@ func TestAll28ProtocolsSubscriptionAndMihomoValidation(t *testing.T) {
 	v2 := cfg.Endpoint.v2rayLinks(dev)
 	if len(v2) != 26 {
 		t.Fatalf("v2rayN count = %d, want 26", len(v2))
+	}
+	if v2[1] != cfg.Endpoint.shareURL(dev) {
+		t.Fatal("v2rayN second node must be VLESS Reality")
+	}
+	for _, item := range []struct {
+		index  int
+		scheme string
+	}{{0, "hysteria2"}, {2, "tuic"}, {3, "anytls"}, {4, "trojan"}} {
+		if !strings.HasPrefix(v2[item.index], "v2rayn://"+item.scheme+"/") {
+			t.Fatalf("v2rayN priority %d must be %s", item.index, item.scheme)
+		}
 	}
 
 	// 5. Controlled config files: WireGuard, OpenVPN UDP/TCP, TrustTunnel TOML & tt://, MASQUE JSON.

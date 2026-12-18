@@ -1,5 +1,7 @@
 # 趣多多流量冠军 · 28 个节点开发交接
 
+> **当前进度 · 2026-12-18**　仓库已包含 28 项服务端配置，清单以 `internal/node/manifest.go` 为准。下文的「尚未开发」描述的是交接时的历史基线。N11 VLESS XHTTP 和 N14 TrustTunnel 的访问目标记录尚未接入。各服务流量采集现可独立保存，单个服务故障时仍保留其他服务的计数，设备变更继续要求采集完整。实际协议连通、撤销和计量仍需使用对应核心进行端到端验收。可通过 `TEST_XRAY_BINARY` 运行 Xray 配置校验测试。
+
 > **接手结论**　保留现有 13 个节点，完整接入下表 15 个新增节点。用户已确认全部都要，分批开发时也要保留全部范围。此次交接只整理需求，15 项均未开发。
 >
 > **代码基线**　2026-12-17，`sing-box-panel` 的 `v0.1.16`，提交 `a48eda5`。本文中的“现有”指该版本源码。接手时先核对实际分支、标签和工作区，不能据此推定某台服务器或客户端已经升级。
@@ -76,7 +78,7 @@ Linux 打包脚本固定 sing-box `v1.14.4`，当前标签为 `with_utls,with_v2
 ### 现有行为必须保留
 
 - `GET /sub/{token}` 和 `GET /sub/{token}/{format}` 继续可用。旧链接无格式或以 `/v2ray` 结尾，且 User-Agent 包含 Shadowrocket 时，仍走小火箭格式。未知格式、已停用设备和失效令牌返回 404。
-- 小火箭前五项依次为 **Hysteria2 → VLESS Reality → TUIC → AnyTLS → Trojan**。其余旧项保持相对顺序。建议新增且已验证的节点先追加到末尾。固定顺序与客户端测速优选是两种功能。
+- 小火箭、v2rayN、Clash/Mihomo 和 sing-box 的订阅按统一固定优先级排列，支持的前五项依次为 **Hysteria2 → VLESS Reality → TUIC → AnyTLS → Trojan**。完整顺序维护在 `internal/panel/subscription_order.go`。各格式只包含自身支持的协议，ShadowTLS 辅助链接保持原有顺序。固定顺序与客户端测速优选是两种功能，节点监听端口保持不变。
 - 轮换订阅令牌后，所有旧下载地址失效，已导入节点的认证凭据保持不变。停用设备需要在所有运行服务撤销对应身份。重命名设备仅影响展示，不能按设备名关联流量。
 - 区分面板地址、订阅下载地址、节点连接地址和 TLS 服务器名。当前启用面板 HTTPS 域名后，`subscriptionEndpoint()` 会将原本为 IP 的节点主机替换为生效域名。IPv6 备用下载地址取决于直连 HTTP 监听和公网 IPv6 判定，不能由此推断节点已经支持 IPv6。
 - `GET /api/devices/{id}/subscription` 的 `url` 和可选 `ipv6Url`、`POST /api/devices/{id}/rotate-subscription`、`GET /api/devices/{id}/subscription-qr?format=…&address=ipv6` 要联动。桌面和移动端复制的地址要与同一选择下的二维码内容一致。
